@@ -34,6 +34,8 @@ namespace zlpanel {
 
         zlgui::combobox::CompactCombobox resolution_box_;
         zlgui::attachment::ComboBoxAttachment<true> resolution_attach_;
+        zlgui::button::ClickTextButton engine_button_;
+        zlgui::attachment::ButtonAttachment<true> engine_attach_;
 
         zlgui::combobox::CompactCombobox smooth_type_box_;
         zlgui::attachment::ComboBoxAttachment<true> smooth_type_attach_;

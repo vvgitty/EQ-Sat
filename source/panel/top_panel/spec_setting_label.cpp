@@ -18,6 +18,8 @@ namespace zlpanel {
                         tooltip_helper.getToolTipText(multilingual::kSpecResolution)),
         resolution_attach_(resolution_box_.getBox(), p.parameters_,
                            zlp::PSpecResolution::kID, updater_),
+        engine_button_(base.gui, "Spectral", "Switch between Spectral dynamics and zero-latency Live EQ. Stop playback before switching."),
+        engine_attach_(engine_button_.getButton(), p.parameters_, zlp::PEngineMode::kID, updater_, juce::dontSendNotification),
         smooth_type_box_(zlp::PSpecSmoothType::kChoices, base.gui,
                          tooltip_helper.getToolTipText(multilingual::kSpecSmoothType)),
         smooth_type_attach_(smooth_type_box_.getBox(), p.parameters_,
@@ -35,6 +37,10 @@ namespace zlpanel {
             juce::PopupMenu::Options::PopupDirection::downwards);
 
         resolution_box_.getLAF().setAlignment(zlgui::combobox::Alignment::kRight);
+        engine_button_.getLAF().setJustification(juce::Justification::centred);
+        engine_button_.getButton().setClickingTogglesState(true);
+        engine_button_.getButton().setComponentID(zlp::PEngineMode::kID);
+        addAndMakeVisible(engine_button_);
         smooth_type_box_.getLAF().setAlignment(zlgui::combobox::Alignment::kLeft);
         for (auto& box : {&resolution_box_, &smooth_type_box_}) {
             box->getLAF().setOption(popup_option);
@@ -67,7 +73,8 @@ namespace zlpanel {
         auto left_bound = right_bound.removeFromLeft(right_bound.getWidth() / 2);
 
         left_bound.removeFromRight(button_height / 2 + padding);
-        resolution_box_.setBounds(left_bound.removeFromRight(slider_width + button_height + padding));
+        engine_button_.setBounds(left_bound.removeFromLeft(slider_width));
+        resolution_box_.setBounds(left_bound);
 
         right_bound.removeFromLeft(button_height / 2 + padding);
         smooth_type_box_.setBounds(right_bound.removeFromLeft(button_height * 2));
@@ -81,6 +88,9 @@ namespace zlpanel {
 
     void SpecSettingLabel::repaintCallbackSlow() {
         updater_.updateComponents();
+        const auto live = engine_button_.getButton().getToggleState();
+        engine_button_.getButton().setButtonText(live ? "Live" : "Spectral");
+        resolution_box_.setEnabled(!live);
         if (setting_button_.getButton().getToggleState()) {
             setComponentsAlpha(1.f);
         } else {

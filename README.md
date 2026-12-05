@@ -10,6 +10,23 @@
 
 ZL Spectrum Equalizer is a spectrum equalizer plugin.
 
+This EQ-Sat fork adds per-band color and a compact tone-shaping workflow. Select a band from
+the strip below the graph, or click an empty slot to create one. **EQ** shows Shape and
+Vari-Phase; **Color** has the selected band's On/Off switch, Drive, Mix, and the Solid-State / Tube
+selector; **Dynamics** shows spectral dynamics controls. New bands start with Color off and Drive at
+30%. If Color isn't audible because of a control setting, the Color view explains why.
+
+Use **Size** in the top bar for 100%, 125%, 150%, or 200% window presets, or drag the bottom-right
+grip. The plug-in remembers the last size by default.
+
+- **Spectral** is the default and preserves the FFT-based dynamics workflow. At Medium it reports
+  4,096 samples of latency at 48 kHz. **Live** uses time-domain filters and reports zero samples
+  of latency; it does not run spectral dynamics. Stop playback before changing engine or resolution.
+- **Vari-Phase** replaces that band's EQ gain curve with an all-pass rotation around the band's
+  frequency, with width set by Q. The band can still add color; spectral dynamics on that band pause.
+- **A/B** swaps temporary settings while the editor stays open; the first click copies A to B.
+  Enable **Match** and let audio play briefly after changes to compare at similar loudness.
+
 <img src="https://drive.google.com/uc?export=view&id=1P3VNweMNSP9esDAmQqbVtesbs-d5cs9Q" style="width:750px; max-width: 100%; height: auto" />
 
 ## Build from Source
@@ -30,7 +47,7 @@ Once you have set up the environment, you can clone the ZL Spectrum Equalizer co
 
 - the variable `ZL_JUCE_FORMATS` as a list of plugin formats that you want, e.g., `"VST3;LV2"`
   - AAX plug-ins need to be digitally signed using PACE Anti-Piracy's signing tools before they will run in commercially available versions of Pro Tools.
-- the variable `ZL_EQ_BAND_NUM` as the number of bands, default 24 bands
+- the variable `ZL_EQ_BAND_NUM` as the number of bands, default 6 bands
   - The plugins built with different `ZL_EQ_BAND_NUM` may NOT be compatible with each other.
 - the variable `ZL_HWY_STATIC_TARGET` as the SIMD target
   - If you are on x86-64 and your CPU supports SSE2, set `ZL_HWY_STATIC_TARGET=SSE2`.
@@ -50,6 +67,21 @@ cmake --build Builds --config Release
 ```
 
 After building, the plugins should have been copied to the corresponding folders. If you want to disable the copy process, you can pass `-DZL_JUCE_COPY_PLUGIN=FALSE`, find the binary folders under `Builds/ZLSpectrumEqualizer_artefacts/Release` and copy them manually.
+
+For a side-by-side build instead of replacing an existing ZL Spectrum Equalizer installation,
+configure a separate build directory with `-DZL_EQ_DISTINCT_ID=ON -DZL_JUCE_COPY_PLUGIN=FALSE`.
+This produces **EQ-Sat** with a separate host identity; a DAW will not automatically substitute
+it into existing projects. Presets can be loaded manually. The legacy build keeps its original
+identity, but the prototype Odd/Even control no longer affects sound.
+
+### Offline tests
+
+Add `-DZL_EQ_BUILD_TESTS=ON` when configuring, then run:
+
+```console
+cmake --build Builds --config Release --target EQSatRenderTests
+ctest --test-dir Builds --build-config Release --output-on-failure
+```
 
 ## AI Transparency
 

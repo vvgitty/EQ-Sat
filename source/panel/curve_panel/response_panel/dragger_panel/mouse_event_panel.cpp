@@ -137,11 +137,14 @@ namespace zlpanel {
         init_values[6] = 0.707f;
         init_values[7] = event.mods.isCommandDown() ? 1.f : 0.f;
 
-        for (size_t i = 0; i < kInitIDs.size(); ++i) {
+        band_helper::initialiseNewBand(p_ref_, band_idx);
+        for (size_t i = 1; i < kInitIDs.size(); ++i) {
             auto* para = p_ref_.parameters_.getParameter(kInitIDs[i] + std::to_string(band_idx));
             updateValue(para, para->convertTo0to1(init_values[i]));
         }
         band_helper::turnOnOffDynamic(p_ref_, band_idx, init_values[7] > .5f, max_db);
+        auto* status = p_ref_.parameters_.getParameter(kInitIDs[0] + std::to_string(band_idx));
+        updateValue(status, status->convertTo0to1(init_values[0]));
         base_.setSelectedBand(band_idx);
     }
 

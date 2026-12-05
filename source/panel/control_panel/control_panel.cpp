@@ -23,6 +23,15 @@ namespace zlpanel {
 
         right_control_panel_.setBufferedToImage(true);
         addChildComponent(right_control_panel_);
+        for (size_t band = 0; band < std::min(size_t{6}, zlp::kBandNum); ++band) {
+            auto button = std::make_unique<zlgui::button::ClickTextButton>(base.gui, juce::String(band + 1),
+                "Select band; click an empty slot to create a filter");
+            button->getLAF().setJustification(juce::Justification::centred);
+            button->getButton().onClick = [this, band] { selectSlot(band); };
+            addAndMakeVisible(*button);
+            band_buttons_.push_back(std::move(button));
+        }
+        updateBandStrip();
 
         setInterceptsMouseClicks(false, true);
     }
@@ -35,12 +44,7 @@ namespace zlpanel {
     }
 
     int ControlPanel::getIdealHeight() const {
-        const auto font_size = base_.gui.getFontSize();
-        const auto box_height = getBoxHeight(font_size);
-        const auto button_height = getButtonSize(font_size);
-        const auto padding = getPaddingSize(font_size);
-
-        return 3 * box_height + button_height + 5 * padding;
+        return getBandControlHeight(base_.gui.getFontSize());
     }
 
     void ControlPanel::resized() {
@@ -48,36 +52,26 @@ namespace zlpanel {
         auto bound = getLocalBounds();
         const auto padding = getPaddingSize(font_size);
 
-        const auto left_width = left_control_panel_.getIdealWidth();
-        center_bound_ = bound.withSizeKeepingCentre(left_width, bound.getHeight());
-        mouse_center_bound_ = center_bound_.reduced(padding);
-        mouse_full_bound_ = bound.reduced(padding);
-        left_bound_ = bound.removeFromLeft(left_width);
-        right_control_panel_.setBounds(bound);
-
-        const auto button_height = getButtonSize(font_size);
-        const auto slider_height = getSliderHeight(font_size);
-        const auto slider_width = getSliderWidth(font_size);
-        bound.reduce(padding + padding / 2, padding);
-        bound.removeFromTop(button_height);
-        const auto h_padding = (bound.getHeight() - 2 * slider_height) / 4;
-        bound = bound.removeFromLeft(slider_width);
-        bound.removeFromBottom(3 * h_padding + slider_height);
-
-        if (dynamic_on_ptr_ != nullptr) {
-            changeLeftRightBound(c_dynamic_on_);
+        mouse_event_eater_.setBounds(bound.reduced(padding));
+        auto strip = bound.removeFromTop(getButtonSize(font_size));
+        for (size_t i = 0; i < band_buttons_.size(); ++i) {
+            band_buttons_[i]->setBounds(strip.removeFromLeft(strip.getWidth() / static_cast<int>(band_buttons_.size() - i)));
         }
+        left_control_panel_.setBounds(bound.removeFromLeft(left_control_panel_.getIdealWidth()));
+        right_control_panel_.setBounds(bound);
     }
 
     void ControlPanel::repaintCallBack() {
     }
 
     void ControlPanel::repaintCallBackSlow() {
+        updateBandStrip();
         if (dynamic_on_ptr_ != nullptr) {
-            const auto dynamic_on = dynamic_on_ptr_->load(std::memory_order::relaxed) > .5f;
+            const auto live = getValue(p_ref_.parameters_, zlp::PEngineMode::kID) > .5f;
+            const auto dynamic_on = !live && phase_on_ptr_->load(std::memory_order::relaxed) < .5f
+                && dynamic_on_ptr_->load(std::memory_order::relaxed) > .5f;
             if (dynamic_on != c_dynamic_on_) {
                 c_dynamic_on_ = dynamic_on;
-                changeLeftRightBound(c_dynamic_on_);
                 left_control_panel_.turnOnOffDynamic(c_dynamic_on_);
             }
             left_control_panel_.repaintCallBackSlow();
@@ -87,14 +81,28 @@ namespace zlpanel {
 
     void ControlPanel::updateBand() {
         if (base_.getSelectedBand() < zlp::kBandNum) {
-            const auto band_s = std::to_string(base_.getSelectedBand());
+            const auto band = base_.getSelectedBand();
+            if (zlp::isFixedTypeBand(band)) {
+                auto* filter_type = p_ref_.parameters_.getParameter(zlp::PFilterType::kID + std::to_string(band));
+                const auto want = filter_type->convertTo0to1(
+                    static_cast<float>(zlp::PFilterType::convertToIdx(zlp::getFixedBandType(band))));
+                if (std::abs(filter_type->getValue() - want) > 1.0e-3f) {
+                    updateValue(filter_type, want);
+                }
+            }
+            const auto band_s = std::to_string(band);
             dynamic_on_ptr_ = p_ref_.parameters_.getRawParameterValue(zlp::PDynamicON::kID + band_s);
-            changeLeftRightBound(dynamic_on_ptr_->load(std::memory_order::relaxed) > .5f);
+            phase_on_ptr_ = p_ref_.parameters_.getRawParameterValue(zlp::PVariPhase::kID + band_s);
+            c_dynamic_on_ = dynamic_on_ptr_->load(std::memory_order::relaxed) > .5f;
+            left_control_panel_.turnOnOffDynamic(c_dynamic_on_);
             left_control_panel_.updateBand();
             right_control_panel_.updateBand();
             left_control_panel_.setVisible(true);
+            right_control_panel_.setVisible(true);
         } else {
             dynamic_on_ptr_ = nullptr;
+            phase_on_ptr_ = nullptr;
+            right_control_panel_.updateBand();
             left_control_panel_.setVisible(false);
             right_control_panel_.setVisible(false);
         }
@@ -106,9 +114,44 @@ namespace zlpanel {
         left_control_panel_.updateFreqMax(freq_max);
     }
 
-    void ControlPanel::changeLeftRightBound(const bool dynamic_on) {
-        mouse_event_eater_.setBounds(dynamic_on ? mouse_full_bound_ : mouse_center_bound_);
-        left_control_panel_.setBounds(dynamic_on ? left_bound_ : center_bound_);
-        right_control_panel_.setVisible(dynamic_on);
+    void ControlPanel::selectSlot(const size_t band) {
+        const auto suffix = std::to_string(band);
+        auto* status = p_ref_.parameters_.getParameter(zlp::PFilterStatus::kID + suffix);
+        if (status->getValue() < 0.25f) {
+            band_helper::initialiseNewBand(p_ref_, band);
+            constexpr std::array frequencies{35.f, 120.f, 450.f, 1800.f, 6500.f, 16000.f};
+            const auto type = zlp::getFixedBandType(band);
+            for (const auto* id : {zlp::PGain::kID, zlp::PQ::kID, zlp::POrder::kID, zlp::PLRMode::kID}) {
+                auto* parameter = p_ref_.parameters_.getParameter(id + suffix);
+                updateValue(parameter, parameter->getDefaultValue());
+            }
+            auto* freq = p_ref_.parameters_.getParameter(zlp::PFreq::kID + suffix);
+            auto* filter_type = p_ref_.parameters_.getParameter(zlp::PFilterType::kID + suffix);
+            updateValue(freq, freq->convertTo0to1(frequencies[band]));
+            updateValue(filter_type, filter_type->convertTo0to1(static_cast<float>(zlp::PFilterType::convertToIdx(type))));
+            updateValue(status, 1.f);
+        }
+        base_.setSelectedBand(band);
+    }
+
+    void ControlPanel::updateBandStrip() {
+        for (size_t band = 0; band < band_buttons_.size(); ++band) {
+            const auto suffix = std::to_string(band);
+            const auto status = getValue(p_ref_.parameters_, zlp::PFilterStatus::kID + suffix);
+            juce::String text = zlp::isHighPassBand(band) ? juce::String("HP")
+                : zlp::isLowPassBand(band) ? juce::String("LP")
+                : "Band " + juce::String(band + 1);
+            auto& button = band_buttons_[band]->getButton();
+            const auto color_on = status > 1.5f && getValue(p_ref_.parameters_, zlp::PSatON::kID + suffix) > .5f;
+            if (status < .5f) {
+                text += " +";
+            } else if (status < 1.5f) {
+                text += juce::String::fromUTF8(" \xE2\x80\xA2");
+            } else if (color_on) {
+                text += juce::String::fromUTF8(" \xC2\xB7 Color");
+            }
+            button.setButtonText(text);
+            button.setToggleState(base_.getSelectedBand() == band, juce::dontSendNotification);
+        }
     }
 }

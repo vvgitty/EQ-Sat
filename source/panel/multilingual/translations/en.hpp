@@ -88,6 +88,11 @@ namespace zlpanel::multilingual::en {
         "Selects the upper decibel ceiling for the spectrum analyzer display.",
         "Selects the minimum decibel floor for the spectrum analyzer display.",
         "Toggles visibility of the piano roll.",
+        "Toggles per-band saturation.",
+        "Adjusts the saturation drive (amount) for this band.",
+        "Blends the saturated signal with the clean EQ signal.",
+        "Selects the saturation character: solid-state or tube.",
+        "Morphs bell and shelf shapes, or adds resonance at the cutoff of a pass filter.",
         " "
     };
 }

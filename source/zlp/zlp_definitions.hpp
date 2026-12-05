@@ -19,7 +19,7 @@ namespace zlp {
 #ifdef ZL_EQ_BAND_NUM
     inline constexpr size_t kBandNum = ZL_EQ_BAND_NUM;
 #else
-    inline constexpr size_t kBandNum = 24;
+    inline constexpr size_t kBandNum = 6;
 #endif
 
     enum class FilterStatus {
@@ -37,6 +37,20 @@ namespace zlp {
     enum class DynamicMode {
         kAbsolute, kBand, kRelative
     };
+
+    // Band 1 is a fixed high pass and the last band a fixed low pass; the others are selectable.
+    inline constexpr size_t kHighPassBand = 0;
+    inline constexpr size_t kLowPassBand = kBandNum > 0 ? kBandNum - 1 : 0;
+
+    inline bool isHighPassBand(const size_t band) { return band == kHighPassBand; }
+    inline bool isLowPassBand(const size_t band) { return band == kLowPassBand && kLowPassBand != kHighPassBand; }
+    inline bool isFixedTypeBand(const size_t band) { return isHighPassBand(band) || isLowPassBand(band); }
+
+    inline zldsp::filter::FilterType getFixedBandType(const size_t band) {
+        return isHighPassBand(band) ? zldsp::filter::kHighPass
+             : isLowPassBand(band) ? zldsp::filter::kLowPass
+             : zldsp::filter::kPeak;
+    }
 
     template <typename FloatType>
     inline juce::NormalisableRange<FloatType> getLogMidRange(
@@ -550,6 +564,84 @@ namespace zlp {
         static constexpr auto kDefaultV = 500.f;
     };
 
+    // per-band saturation (frequency-domain harmonic synthesis)
+    class PSatON : public BoolParameters<PSatON> {
+    public:
+        static constexpr auto kID = "sat_on";
+        static constexpr auto kName = "Sat ON";
+        static constexpr auto kDefaultV = false;
+    };
+
+    class PSatDrive : public FloatParameters<PSatDrive> {
+    public:
+        static constexpr auto kID = "sat_drive";
+        static constexpr auto kName = "Sat Drive (%)";
+        inline static const auto kRange = juce::NormalisableRange<float>(0.f, 100.f, .1f);
+        static constexpr auto kDefaultV = 0.f;
+    };
+
+    // Extra gain in front of the saturator so more of the band is pushed into the nonlinearity.
+    class PSatPreGain : public FloatParameters<PSatPreGain> {
+    public:
+        static constexpr auto kID = "sat_pregain";
+        static constexpr auto kName = "Sat Pre-Gain (dB)";
+        inline static const auto kRange = juce::NormalisableRange<float>(-24.f, 24.f, .1f);
+        static constexpr auto kDefaultV = 0.f;
+    };
+
+    // Reserved at its original index for sessions made with the prototype.
+    class PLegacySatHarmonic : public FloatParameters<PLegacySatHarmonic> {
+    public:
+        static constexpr auto kID = "sat_harmonic";
+        static constexpr auto kName = "Legacy Sat (unused)";
+        inline static const auto kRange = juce::NormalisableRange<float>(-100.f, 100.f, .1f);
+        static constexpr auto kDefaultV = 0.f;
+    };
+
+    class PSatMix : public FloatParameters<PSatMix> {
+    public:
+        static constexpr auto kID = "sat_mix";
+        static constexpr auto kName = "Sat Mix (%)";
+        inline static const auto kRange = juce::NormalisableRange<float>(0.f, 100.f, .1f);
+        static constexpr auto kDefaultV = 100.f;
+    };
+
+    class PSatType : public ChoiceParameters<PSatType> {
+    public:
+        static constexpr auto kID = "sat_type";
+        static constexpr auto kName = "Sat Type";
+        inline static const auto kChoices = juce::StringArray{"Solid-State", "Tube"};
+        static constexpr int kDefaultI = 0;
+    };
+
+    class PShape : public FloatParameters<PShape> {
+    public:
+        static constexpr auto kID = "shape";
+        static constexpr auto kName = "Shape (%)";
+        inline static const auto kRange = juce::NormalisableRange<float>(0.f, 100.f, .1f);
+        static constexpr auto kDefaultV = 0.f;
+    };
+
+    class PEngineMode {
+    public:
+        static constexpr auto kID = "eq_engine";
+        inline static const juce::StringArray kChoices{"Spectral", "Live"};
+
+        static auto get() {
+            return std::make_unique<juce::AudioParameterChoice>(juce::ParameterID(kID, kVersionHint + 1),
+                "EQ Engine", kChoices, 0, juce::AudioParameterChoiceAttributes().withAutomatable(false));
+        }
+    };
+
+    class PVariPhase {
+    public:
+        static constexpr auto kID = "vari_phase";
+        static auto get(const std::string& suffix) {
+            return std::make_unique<juce::AudioParameterBool>(juce::ParameterID(kID + suffix, kVersionHint + 1),
+                "Vari-Phase" + juce::String(suffix), false);
+        }
+    };
+
     inline juce::AudioProcessorValueTreeState::ParameterLayout getParameterLayout() {
         juce::AudioProcessorValueTreeState::ParameterLayout layout;
         layout.add(PExtSide::get(), PBypass::get(), PSpecResolution::get(), PSpecSmooth::get(),
@@ -568,11 +660,18 @@ namespace zlp {
                        PDynamicON::get(suffix), PDynamicBypass::get(suffix),
                        PDynamicDelta::get(suffix), PDynamicMode::get(suffix),
                        PThresholdAbs::get(suffix), PThresholdBand::get(suffix), PThresholdRel::get(suffix),
-                       PKneeW::get(suffix), PAttack::get(suffix), PRelease::get(suffix));
+                       PKneeW::get(suffix), PAttack::get(suffix), PRelease::get(suffix),
+                       PSatON::get(suffix), PSatDrive::get(suffix), PSatPreGain::get(suffix),
+                       PLegacySatHarmonic::get(suffix, false, false), PSatMix::get(suffix),
+                       PSatType::get(suffix), PShape::get(suffix));
         }
         for (size_t i = 0; i < kBandNum; ++i) {
             const auto suffix = std::to_string(i);
             layout.add(PPassScaleON::get(suffix), PPassScaleV::get(suffix));
+        }
+        layout.add(PEngineMode::get());
+        for (size_t i = 0; i < kBandNum; ++i) {
+            layout.add(PVariPhase::get(std::to_string(i)));
         }
         return layout;
     }

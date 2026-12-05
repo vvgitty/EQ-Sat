@@ -46,13 +46,10 @@ namespace zlpanel {
         RightControlPanel right_control_panel_;
 
         std::atomic<float>* dynamic_on_ptr_{nullptr};
+        std::atomic<float>* phase_on_ptr_{nullptr};
         bool c_dynamic_on_{false};
-
-        juce::Rectangle<int> mouse_center_bound_{};
-        juce::Rectangle<int> mouse_full_bound_{};
-        juce::Rectangle<int> left_bound_{};
-        juce::Rectangle<int> center_bound_{};
-
-        void changeLeftRightBound(bool dynamic_on);
+        std::vector<std::unique_ptr<zlgui::button::ClickTextButton>> band_buttons_;
+        void selectSlot(size_t band);
+        void updateBandStrip();
     };
 }

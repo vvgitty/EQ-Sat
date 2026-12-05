@@ -88,6 +88,11 @@ namespace zlpanel::multilingual::de {
         "Wählt die obere Dezibel-Grenze für die Analyzer-Anzeige aus.",
         "Wählt die minimale Dezibel-Untergrenze für die Analyzer-Anzeige aus.",
         "Blendet die Piano-Roll ein/aus.",
+        "Schaltet die Sättigung pro Band ein/aus.",
+        "Stellt den Sättigungs-Antrieb (Stärke) für dieses Band ein.",
+        "Mischt das gesättigte Signal mit dem unverzerrten EQ-Signal.",
+        "Wählt den Sättigungscharakter: Solid-State oder Röhre.",
+        "Formt Glocken und Shelves oder fügt an der Grenzfrequenz Resonanz hinzu.",
         " "
     };
 }

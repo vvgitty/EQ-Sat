@@ -40,6 +40,8 @@ namespace zlpanel {
             return curve_panel_.getOutputPanel();
         }
 
+        TopPanel& getTopPanel() { return curve_panel_.getTopPanel(); }
+
     private:
         static constexpr float kHoWMin = 0.33f;
 

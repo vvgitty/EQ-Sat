@@ -51,6 +51,8 @@ namespace zlp {
             controller_.setSGCON(value > .5f);
         } else if (parameter_ID == POutputStereo::kID) {
             controller_.setOutputStereo(static_cast<FilterStereo>(std::round(value)));
+        } else if (parameter_ID == PEngineMode::kID) {
+            controller_.setLiveMode(value > .5f);
         }
     }
 }

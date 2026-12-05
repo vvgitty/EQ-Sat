@@ -45,16 +45,10 @@ namespace zlpanel {
     void MainPanel::resized() {
         auto bound = getLocalBounds();
 
-        // set actual width/height
-        {
-            const auto height = static_cast<float>(bound.getHeight());
-            const auto width = static_cast<float>(bound.getWidth());
-            if (height < width * kHoWMin) {
-                bound.setHeight(static_cast<int>(std::ceil(width * kHoWMin)));
-            }
-        }
-        // calculate actual font size
-        const auto max_font_size = static_cast<float>(bound.getWidth()) * kFontSizeOverWidth;
+        // Fit the controls inside the editor even when the user drags it very wide and short.
+        const auto layout_width = std::min(static_cast<float>(bound.getWidth()),
+                                           static_cast<float>(bound.getHeight()) / kHoWMin);
+        const auto max_font_size = layout_width * kFontSizeOverWidth;
         const auto min_font_size = max_font_size * .25f;
         const auto font_size = base_.gui.getFontMode() == 0
             ? max_font_size * base_.gui.getFontScale()

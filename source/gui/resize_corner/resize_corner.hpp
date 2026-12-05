@@ -32,7 +32,8 @@ namespace zlgui {
               base_(base),
               corner_scale_(corner_scale),
               scale_type_(scale_type) {
-            setAlpha(.1f);
+            setAlpha(.65f);
+            setTitle("Resize plug-in window");
             setBufferedToImage(true);
         }
 
@@ -64,7 +65,7 @@ namespace zlgui {
         }
 
         void mouseExit(const juce::MouseEvent&) override {
-            setAlpha(.1f);
+            setAlpha(.65f);
         }
 
         void resized() override {
@@ -103,8 +104,7 @@ namespace zlgui {
                     corner_size = static_cast<int>(std::round(font_size));
                 }
                 }
-                corner_size = std::max(1, static_cast<int>(
-                                           std::round(static_cast<float>(corner_size) * corner_scale_)));
+                corner_size = std::clamp(juce::roundToInt(static_cast<float>(corner_size) * corner_scale_), 18, 32);
                 const auto corner_bound = juce::Rectangle<int>(
                     parent_bound.getWidth() - corner_size,
                     parent_bound.getHeight() - corner_size,

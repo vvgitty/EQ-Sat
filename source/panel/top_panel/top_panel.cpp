@@ -9,6 +9,7 @@
 
 #include "top_panel.hpp"
 #include "BinaryData.h"
+#include "../../state/window_size.hpp"
 
 namespace zlpanel {
     TopPanel::TopPanel(PluginProcessor& p, zlgui::UIState& base,
@@ -26,6 +27,9 @@ namespace zlpanel {
                        juce::Drawable::createFromImageData(BinaryData::bypass_svg, BinaryData::bypass_svgSize),
                        true, tooltip_helper.getToolTipText(multilingual::kBypass)),
         bypass_attach_(bypass_button_.getButton(), p.parameters_, zlp::PBypass::kID, updater_),
+        ab_button_(base.gui, "A", "Switch A/B settings. The first click copies A to B. Comparison slots last until the editor is closed."),
+        ab_match_button_(base.gui, "Match", "Match the processed signal to the input for A/B and bypass comparisons. Allow a few seconds after changing settings."),
+        size_button_(base.gui, "Size", "Resize the entire plug-in window"),
         ext_button_(base.gui,
                     juce::Drawable::createFromImageData(
                         BinaryData::external_side_svg, BinaryData::external_side_svgSize),
@@ -45,6 +49,37 @@ namespace zlpanel {
         bypass_button_.setImageAlpha(1.f, 1.f, .5f, .75f);
         bypass_button_.setBufferedToImage(true);
         addAndMakeVisible(bypass_button_);
+        ab_button_.getLAF().setJustification(juce::Justification::centred);
+        ab_button_.getButton().onClick = [this] {
+            auto current = p_ref_.parameters_.copyState();
+            if (alternate_parameters_.isValid()) {
+                // Comparison swaps the EQ, not the host's latency or bypass state.
+                for (auto state : alternate_parameters_) {
+                    const auto id = state["id"].toString();
+                    if (id == zlp::PEngineMode::kID || id == zlp::PSpecResolution::kID || id == zlp::PBypass::kID) {
+                        state.setProperty("value", p_ref_.parameters_.getRawParameterValue(id)->load(std::memory_order::relaxed), nullptr);
+                    }
+                }
+                p_ref_.parameters_.replaceState(alternate_parameters_);
+            }
+            alternate_parameters_ = std::move(current);
+            slot_b_ = !slot_b_;
+            ab_button_.getButton().setButtonText(slot_b_ ? "B" : "A");
+            ab_button_.getButton().setToggleState(slot_b_, juce::dontSendNotification);
+            p_ref_.getController().resetABMatch();
+        };
+        addAndMakeVisible(ab_button_);
+        ab_match_button_.getLAF().setJustification(juce::Justification::centred);
+        ab_match_button_.getButton().setClickingTogglesState(true);
+        ab_match_button_.getButton().setToggleState(p_ref_.getController().getABMatch(), juce::dontSendNotification);
+        ab_match_button_.getButton().onClick = [this] {
+            p_ref_.getController().setABMatch(ab_match_button_.getButton().getToggleState());
+        };
+        addAndMakeVisible(ab_match_button_);
+        size_button_.getLAF().setJustification(juce::Justification::centred);
+        size_button_.getButton().setTitle("Plug-in window size");
+        size_button_.getButton().onClick = [this] { showSizeMenu(); };
+        addAndMakeVisible(size_button_);
 
         preset_button_.setImageAlpha(.5f, .75f);
         preset_button_.setBufferedToImage(true);
@@ -113,6 +148,9 @@ namespace zlpanel {
         bypass_button_.setBounds(bound.removeFromRight(bound.getHeight()));
         bound.removeFromRight(padding);
         ext_button_.setBounds(bound.removeFromRight(bound.getHeight()));
+        ab_match_button_.setBounds(bound.removeFromRight(2 * bound.getHeight()));
+        ab_button_.setBounds(bound.removeFromRight(bound.getHeight()));
+        size_button_.setBounds(bound.removeFromRight(2 * bound.getHeight()));
         {
             const auto left_pad = bound.getX();
             const auto t_width = 6 * padding + 3 * (slider_width / 2) - left_pad;
@@ -124,17 +162,12 @@ namespace zlpanel {
             bound.removeFromLeft(t_width);
         }
         {
-            const auto right_pad = getWidth() - bound.getRight();
-            const auto t_width = 5 * padding + 2 * slider_width - right_pad + 2 * padding;
+            const auto t_width = std::min(bound.getWidth(), 3 * padding + 2 * slider_width);
             output_label_.setBounds(bound.getRight() - t_width, 0, t_width, getHeight());
             bound.removeFromRight(t_width);
         }
         {
-            auto t_bound = getLocalBounds();
-            const auto t1 = bound.getX() - t_bound.getX();
-            const auto t2 = t_bound.getRight() - bound.getRight();
-            t_bound.reduce(std::max(t1, t2), padding / 2);
-            spec_setting_label_.setBounds(t_bound);
+            spec_setting_label_.setBounds(bound.reduced(0, padding / 2));
         }
     }
 
@@ -142,5 +175,23 @@ namespace zlpanel {
         output_label_.repaintCallbackSlow();
         spec_setting_label_.repaintCallbackSlow();
         updater_.updateComponents();
+    }
+
+    void TopPanel::showSizeMenu() {
+        auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>();
+        const auto* display = editor != nullptr && editor->isShowing()
+            ? juce::Desktop::getInstance().getDisplays().getDisplayForRect(editor->getScreenBounds()) : nullptr;
+        const auto screen = display != nullptr ? display->userBounds.toNearestInt() : juce::Rectangle<int>{};
+        juce::PopupMenu menu;
+        for (int percent : zlstate::kWindowScalePresets) {
+            const auto size = zlstate::getWindowPresetSize(percent);
+            const auto fits = screen.isEmpty() || (size.x <= screen.getWidth() && size.y <= screen.getHeight());
+            const auto selected = editor != nullptr && editor->getWidth() == size.x && editor->getHeight() == size.y;
+            menu.addItem(percent, juce::String(percent) + "%", fits || percent == 100, selected);
+        }
+        const juce::Component::SafePointer<TopPanel> panel(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&size_button_.getButton()), [panel](int percent) {
+            if (panel != nullptr && percent != 0 && panel->onSizeSelected) { panel->onSizeSelected(percent); }
+        });
     }
 }

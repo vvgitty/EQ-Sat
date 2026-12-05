@@ -45,7 +45,9 @@ namespace zlpanel {
             zlp::PDynamicON::kID,
             zlp::PDynamicBypass::kID, zlp::PDynamicMode::kID,
             zlp::PThresholdAbs::kID, zlp::PThresholdBand::kID, zlp::PThresholdRel::kID,
-            zlp::PKneeW::kID, zlp::PAttack::kID, zlp::PRelease::kID
+            zlp::PKneeW::kID, zlp::PAttack::kID, zlp::PRelease::kID,
+            zlp::PPassScaleON::kID, zlp::PPassScaleV::kID, zlp::PShape::kID, zlp::PVariPhase::kID,
+            zlp::PSatON::kID, zlp::PSatDrive::kID, zlp::PSatMix::kID, zlp::PSatType::kID
         };
 
         PluginProcessor& p_ref_;

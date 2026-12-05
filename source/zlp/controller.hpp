@@ -24,6 +24,7 @@
 #include "../dsp/fft/zldsp_fft_include.hpp"
 #include "../dsp/loudness/lufs_matcher.hpp"
 #include "../dsp/gain/gain.hpp"
+#include "../dsp/saturation/waveshaper.hpp"
 
 #include "../dsp/filter/iir_filter/tdf/tdf.hpp"
 #include "../dsp/splitter/inplace_ms_splitter.hpp"
@@ -33,6 +34,7 @@
 #include "../dsp/lock/spin_lock.hpp"
 
 #include "../dsp/analyzer/analyzer_base/analyzer_sender_base.hpp"
+#include "live_band.hpp"
 
 namespace zlp {
     namespace hn = hwy::HWY_NAMESPACE;
@@ -61,6 +63,25 @@ namespace zlp {
         void prepareBuffer();
 
         void process(const std::array<float*, 4>& buffer, size_t num_samples, bool is_bypass);
+        void setLiveMode(const bool enabled) {
+            a_live_mode_.store(enabled, std::memory_order::relaxed);
+            to_update_.signal();
+        }
+
+        void setVariPhase(const size_t band, const bool enabled) {
+            a_vari_phase_[band].store(enabled, std::memory_order::relaxed);
+            to_update_empty_bases_[band].signal();
+            to_update_spec_response_.signal();
+            to_update_dynamic_status_.signal();
+            to_update_.signal();
+        }
+
+        void setABMatch(const bool enabled) {
+            a_ab_match_.store(enabled, std::memory_order::relaxed);
+        }
+
+        void resetABMatch() { to_reset_ab_match_.signal(); }
+        bool getABMatch() const { return a_ab_match_.load(std::memory_order::relaxed); }
 
         void setFilterStatus(const size_t idx, const FilterStatus filter_status) {
             a_filter_status_[idx].store(filter_status, std::memory_order::relaxed);
@@ -211,6 +232,43 @@ namespace zlp {
             to_update_.signal();
         }
 
+        void setSatON(const size_t idx, const bool sat_on) {
+            a_sat_on_[idx].store(sat_on, std::memory_order::relaxed);
+            to_update_sat_.signal();
+            to_update_.signal();
+        }
+
+        void setSatDrive(const size_t idx, const float drive) {
+            a_sat_drive_[idx].store(drive, std::memory_order::relaxed);
+            to_update_sat_.signal();
+            to_update_.signal();
+        }
+
+        void setSatPreGain(const size_t idx, const float pregain) {
+            a_sat_pregain_[idx].store(pregain, std::memory_order::relaxed);
+            to_update_sat_.signal();
+            to_update_.signal();
+        }
+
+        void setSatMix(const size_t idx, const float mix) {
+            a_sat_mix_[idx].store(mix, std::memory_order::relaxed);
+            to_update_sat_.signal();
+            to_update_.signal();
+        }
+
+        void setSatType(const size_t idx, const zldsp::saturation::SatType type) {
+            a_sat_type_[idx].store(type, std::memory_order::relaxed);
+            to_update_sat_.signal();
+            to_update_.signal();
+        }
+
+        void setShape(const size_t idx, const float value) {
+            a_shape_[idx].store(std::clamp(value * 0.01f, 0.f, 1.f), std::memory_order::relaxed);
+            to_update_empty_bases_[idx].signal();
+            to_update_spec_response_.signal();
+            to_update_.signal();
+        }
+
         void setSpecThresholdAbs(const size_t idx, const float threshold) {
             a_spec_threshold_abs_[idx].store(threshold, std::memory_order::relaxed);
             to_update_spec_threshold_[idx].signal();
@@ -338,6 +396,12 @@ namespace zlp {
         std::atomic<FFTResolution> a_fft_resolution_{FFTResolution::kMedium};
         zlchore::thread::Notifier to_update_fft_resolution_{false};
         std::atomic<int> latency_{0};
+        std::atomic<bool> a_live_mode_{false};
+        bool live_mode_{false};
+        std::array<std::atomic<bool>, kBandNum> a_vari_phase_{};
+        std::array<bool, kBandNum> vari_phase_{};
+        std::array<LiveBand<kFilterSize>, kBandNum> live_bands_{};
+        std::array<std::vector<float>, 2> live_source_, live_color_;
         // filter status
         std::array<std::atomic<FilterStatus>, kBandNum> a_filter_status_{};
         std::array<FilterStatus, kBandNum> filter_status_{FilterStatus::kOff};
@@ -392,6 +456,34 @@ namespace zlp {
         std::array<zlchore::thread::Notifier, kBandNum> to_update_spec_threshold_{};
         std::array<std::atomic<float>, kBandNum> a_spec_knee_{};
         std::array<zlchore::thread::Notifier, kBandNum> to_update_spec_knee_{};
+
+        // per-band saturation (frequency-domain harmonic synthesis)
+        std::array<std::atomic<bool>, kBandNum> a_sat_on_{};
+        std::array<std::atomic<float>, kBandNum> a_sat_drive_{};
+        std::array<std::atomic<float>, kBandNum> a_sat_pregain_{};
+        std::array<std::atomic<float>, kBandNum> a_sat_mix_{};
+        std::array<bool, kBandNum> sat_on_{};
+        std::array<float, kBandNum> sat_drive_lin_{};
+        std::array<float, kBandNum> sat_pregain_lin_{};
+        std::array<float, kBandNum> sat_mix_{};
+        std::array<bool, kBandNum> sat_filter_return_{};
+        std::vector<size_t> sat_bands_{};
+        zlchore::thread::Notifier to_update_sat_{false};
+        zldsp::filter::Ideal<float, kFilterSize> sat_ideal_{};
+        std::array<zldsp::vector::aligned_vector<float>, kBandNum> sat_mask_{};
+        zldsp::vector::aligned_vector<float> sat_ws_;
+        zldsp::vector::aligned_vector<float> sat_src_re_, sat_src_im_;
+        zldsp::vector::aligned_vector<float> sat_re_, sat_im_;
+        zldsp::vector::aligned_vector<float> sat2_re_, sat2_im_;
+        zldsp::vector::aligned_vector<float> sat_delta_re_, sat_delta_im_;
+        zldsp::vector::aligned_vector<float> sat_time_;
+        std::array<zldsp::vector::aligned_vector<float>, 2> sat_dry_re_, sat_dry_im_;
+        float sat_round_gain_{1.0f};
+        std::array<std::atomic<zldsp::saturation::SatType>, kBandNum> a_sat_type_{};
+        std::array<zldsp::saturation::SatType, kBandNum> sat_type_{};
+        std::array<std::atomic<float>, kBandNum> a_shape_{};
+        zldsp::filter::Ideal<float, kFilterSize> shape_ideal_{};
+        zldsp::vector::aligned_vector<float> shape_mag_;
 
         std::array<std::atomic<bool>, kBandNum> a_dynamic_delta_{false};
         std::array<bool, kBandNum> dynamic_delta_{false};
@@ -470,6 +562,11 @@ namespace zlp {
         std::atomic<bool> a_loudness_matcher_on_{false};
         bool loudness_matcher_on_{false};
         zldsp::loudness::LUFSMatcher<float> loudness_matcher_{true};
+        std::atomic<bool> a_ab_match_{false};
+        zlchore::thread::Notifier to_reset_ab_match_{false};
+        bool ab_match_{false};
+        zldsp::loudness::LUFSMatcher<float> ab_matcher_{true};
+        zldsp::gain::Gain<float> ab_gain_{};
 
         std::atomic<bool> a_sgc_on_{false};
         zlchore::thread::Notifier to_update_sgc_on_{false};
@@ -509,6 +606,8 @@ namespace zlp {
         void prepareFFTPlans();
 
         void resizeWorkingSpace();
+        void processLive(const std::array<float*, 4>& buffer, size_t count, bool is_bypass);
+        void processPhase(std::span<float*> channels, size_t count);
 
         void exchangeFifoSamples(const std::array<float*, 4>& buffer, size_t offset, size_t chunk);
 
@@ -530,6 +629,20 @@ namespace zlp {
         void processDynamicBands(ChannelData& data, zlchore::thread::TriBuffer<SharedData>& shared_data);
 
         void applyMainResponse(bool is_delta);
+
+        void applySaturation();
+
+        void updateSaturationStatus();
+
+        void buildSatMask(size_t band);
+
+        void calibrateSatRoundGain();
+
+        void renderSatDelta(const float* re, const float* im, const float* mask,
+                            const float* return_mask, float g, float mix, float pre,
+                            zldsp::saturation::SatType type);
+
+        void addSatDelta(size_t chan, float sign);
 
         template <size_t channel_mask>
         void applyChannelResponses(bool is_delta);

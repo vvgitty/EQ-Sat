@@ -69,7 +69,35 @@ namespace zlpanel {
         zlgui::slider::CompactLinearSlider<true, true, true> release_slider_;
         std::unique_ptr<zlgui::attachment::SliderAttachment<true>> release_attachment_;
 
-        zlgui::label::NameLookAndFeel label_laf_;
+        zlgui::slider::CompactLinearSlider<true, true, true> sat_drive_slider_;
+        std::unique_ptr<zlgui::attachment::SliderAttachment<true>> sat_drive_attachment_;
+
+        zlgui::slider::CompactLinearSlider<true, true, true> sat_pregain_slider_;
+        std::unique_ptr<zlgui::attachment::SliderAttachment<true>> sat_pregain_attachment_;
+
+        zlgui::slider::CompactLinearSlider<true, true, true> sat_mix_slider_;
+        std::unique_ptr<zlgui::attachment::SliderAttachment<true>> sat_mix_attachment_;
+
+        zlgui::button::ClickTextButton dynamics_power_;
+        std::unique_ptr<zlgui::attachment::ButtonAttachment<true>> dynamics_power_attachment_;
+
+        zlgui::button::ClickTextButton color_power_, solid_state_button_, tube_button_;
+        std::unique_ptr<zlgui::attachment::ButtonAttachment<true>> color_power_attachment_;
+        juce::RangedAudioParameter* color_type_parameter_{};
+        zlgui::label::NameLookAndFeel color_label_laf_;
+        juce::Label color_band_label_, color_status_;
+        void updateColorControls();
+        void updateDynamicsPower();
+
+        zlgui::slider::CompactLinearSlider<true, true, true> shape_slider_;
+        std::unique_ptr<zlgui::attachment::SliderAttachment<true>> shape_attachment_;
+        zlgui::button::ClickTextButton phase_button_;
+        std::unique_ptr<zlgui::attachment::ButtonAttachment<true>> phase_attachment_;
+
+        enum class View { kEQ, kColor, kDynamics };
+        View view_{View::kEQ};
+        zlgui::button::ClickTextButton eq_tab_, color_tab_, dynamics_tab_;
+        std::atomic<float>* engine_ref_{};
 
         int c_dynamic_mode_{-1};
     };

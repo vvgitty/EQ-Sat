@@ -10,7 +10,7 @@
 #pragma once
 
 #include "../../vector/vector.hpp"
-#include "../ideal_filter/ideal.hpp"
+#include "../ideal_filter/shape_response.hpp"
 
 namespace zldsp::filter {
     namespace hn = hwy::HWY_NAMESPACE;
@@ -31,9 +31,13 @@ namespace zldsp::filter {
         template <size_t kFilterSize>
         void updateBaseResponse(zldsp::filter::FilterParameters paras,
                                 zldsp::filter::Ideal<FloatType, kFilterSize>& ideal,
-                                vector::aligned_vector<FloatType>& ws) {
+                                vector::aligned_vector<FloatType>& ws,
+                                const FloatType shape, Ideal<FloatType, kFilterSize>& shape_ideal,
+                                vector::aligned_vector<FloatType>& shape_scratch) {
             ideal.forceUpdate(paras);
             ideal.updateMagnitudeSquare(ws, base_response_);
+            applyShape(paras, shape, ideal, shape_ideal, std::span<FloatType>{ws},
+                       std::span<FloatType>{base_response_}, std::span<FloatType>{shape_scratch});
             static constexpr hn::ScalableTag<FloatType> d;
             static constexpr size_t lanes = hn::MaxLanes(d);
 
@@ -48,14 +52,19 @@ namespace zldsp::filter {
         template <size_t kFilterSize>
         void updateDiffResponse(zldsp::filter::FilterParameters paras,
                                 zldsp::filter::Ideal<FloatType, kFilterSize>& ideal,
-                                vector::aligned_vector<FloatType>& ws) {
+                                vector::aligned_vector<FloatType>& ws,
+                                const FloatType shape, Ideal<FloatType, kFilterSize>& shape_ideal,
+                                vector::aligned_vector<FloatType>& shape_scratch) {
             ideal.forceUpdate(paras);
             ideal.updateMagnitudeSquare(ws, diff_response_);
+            applyShape(paras, shape, ideal, shape_ideal, std::span<FloatType>{ws},
+                       std::span<FloatType>{diff_response_}, std::span<FloatType>{shape_scratch});
             static constexpr hn::ScalableTag<FloatType> d;
             static constexpr size_t lanes = hn::MaxLanes(d);
             const auto v_min = hn::Set(d, kLogSqrMin);
 
-            if (paras.filter_type == zldsp::filter::kTiltShelf
+            if ((shape > FloatType(0) && supportsShape(paras.filter_type))
+                || paras.filter_type == zldsp::filter::kTiltShelf
                 || paras.filter_type == zldsp::filter::kFlatTilt
                 || paras.filter_type == zldsp::filter::kFlatGain) {
                 const auto v_half = hn::Set(d, 0.5f);

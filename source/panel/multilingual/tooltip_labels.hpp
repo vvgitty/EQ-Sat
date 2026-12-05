@@ -92,6 +92,13 @@ namespace zlpanel::multilingual {
         kScaleFFTMinDB,
         kPianoRoll,
 
+        // band saturation controls
+        kBandSatOn,
+        kBandSatDrive,
+        kBandSatMix,
+        kBandSatType,
+        kBandShape,
+
         kLabelNum
     };
 }

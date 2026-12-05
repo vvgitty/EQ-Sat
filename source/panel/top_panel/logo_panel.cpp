@@ -23,6 +23,11 @@ namespace zlpanel {
     }
 
     void LogoPanel::paint(juce::Graphics& g) {
+#ifdef ZL_EQ_DISTINCT_ID
+        g.setColour(base_.gui.getTextColour());
+        g.setFont(base_.gui.getFontSize() * 0.95f);
+        g.drawFittedText("EQ-Sat", getLocalBounds(), juce::Justification::centred, 1);
+#else
         const auto temp_brand = brand_drawable_->createCopy();
         const auto temp_logo = logo_drawable_->createCopy();
         temp_brand->replaceColour(juce::Colours::black, base_.gui.getTextColour());
@@ -41,6 +46,7 @@ namespace zlpanel {
         bound.removeFromLeft(padding);
         const auto bound2 = bound.removeFromLeft(bound.getHeight()).toFloat();
         temp_logo->drawWithin(g, bound2, juce::RectanglePlacement::centred, 1.f);
+#endif
     }
 
     void LogoPanel::mouseEnter(const juce::MouseEvent&) {

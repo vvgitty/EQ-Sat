@@ -88,6 +88,11 @@ namespace zlpanel::multilingual::es {
         "Selecciona el límite superior en decibelios para la visualización del analizador de espectro.",
         "Selecciona el nivel mínimo en decibelios para la visualización del analizador de espectro.",
         "Muestra/oculta el piano roll.",
+        "Activa/desactiva la saturación por banda.",
+        "Ajusta la intensidad (drive) de saturación de esta banda.",
+        "Mezcla la señal saturada con la señal limpia del ecualizador.",
+        "Selecciona el carácter de saturación: estado sólido o válvula.",
+        "Transforma entre campana y estante, o añade resonancia a la frecuencia de corte.",
         " "
     };
 }

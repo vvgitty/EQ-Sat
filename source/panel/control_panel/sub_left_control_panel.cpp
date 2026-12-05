@@ -47,10 +47,7 @@ namespace zlpanel {
         stereo_box_(zlp::PLRMode::kChoices, base.gui,
                     tooltip_helper.getToolTipText(multilingual::kBandStereoMode)),
         q_slider_("", base.gui,
-                  tooltip_helper.getToolTipText(multilingual::kBandQ), 1.25f),
-        dynamic_button_(base.gui,
-                        juce::Drawable::createFromImageData(BinaryData::dynamic_svg, BinaryData::dynamic_svgSize),
-                        true, tooltip_helper.getToolTipText(multilingual::kBandDynamic)) {
+                  tooltip_helper.getToolTipText(multilingual::kBandQ), 1.25f) {
         control_background_.setBufferedToImage(true);
         addAndMakeVisible(control_background_);
 
@@ -137,21 +134,6 @@ namespace zlpanel {
         q_slider_.setBufferedToImage(true);
         addAndMakeVisible(q_slider_);
 
-        dynamic_button_.setImageAlpha(.5f, .75f, 1.f, 1.f);
-        dynamic_button_.setBufferedToImage(true);
-        addAndMakeVisible(dynamic_button_);
-        dynamic_button_.getButton().onClick = [this]() {
-            if (const auto c_band = base_.getSelectedBand(); c_band < zlp::kBandNum) {
-                const auto max_idx = std::round(p_ref_.parameters_NA_.getRawParameterValue(
-                    zlstate::PEQMaxDB::kID)->load(std::memory_order::relaxed));
-                band_helper::turnOnOffDynamic(p_ref_, c_band, dynamic_button_.getToggleState(),
-                                              base_.getCurveDBScale(static_cast<size_t>(max_idx)));
-            }
-            if (!dynamic_button_.getToggleState() && base_.getSoloWholeIdx() < 2 * zlp::kBandNum) {
-                base_.setSoloWholeIdx(2 * zlp::kBandNum);
-            }
-        };
-
         setInterceptsMouseClicks(false, true);
     }
 
@@ -197,8 +179,6 @@ namespace zlpanel {
         left_button_.setBounds(top_bound.removeFromLeft(arrow_width));
         left_button_.getButton().setEdgeIndent(static_cast<int>(std::round(base_.gui.getFontSize() * .165f)));
 
-        dynamic_button_.setBounds(bound.removeFromRight(button_height));
-        dynamic_button_.getButton().setEdgeIndent(static_cast<int>(std::round(base_.gui.getFontSize() * .165f)));
         bound.removeFromRight(padding);
         q_slider_.setBounds(bound.removeFromRight(slider_width));
         bound.removeFromRight(2 * slider_width + 3 * padding);
@@ -237,21 +217,19 @@ namespace zlpanel {
                 q_slider_.getSlider1(), p_ref_.parameters_, zlp::PQ::kID + band_s, updater_);
             q_slider_.setComponentID(zlp::PQ::kID + band_s);
             q_slider_.visibilityChanged();
-            dynamic_attachment_ = std::make_unique<zlgui::attachment::ButtonAttachment<true>>(
-                dynamic_button_.getButton(), p_ref_.parameters_, zlp::PDynamicON::kID + band_s, updater_,
-                juce::dontSendNotification);
             pass_scale_attachment_ = std::make_unique<zlgui::attachment::ButtonAttachment<true>>(
                 pass_scale_button_.getButton(), p_ref_.parameters_, zlp::PPassScaleON::kID + band_s, updater_,
                 juce::dontSendNotification);
             pass_scale_button_.getButton().setComponentID(zlp::PPassScaleON::kID + band_s);
             band_label_.setText(band_s, juce::dontSendNotification);
             filter_status_ptr_ = p_ref_.parameters_.getRawParameterValue(zlp::PFilterStatus::kID + band_s);
+            // Band 1 (high pass) and the last band (low pass) have a fixed filter type.
+            ftype_box_.setEnabled(!zlp::isFixedTypeBand(base_.getSelectedBand()));
         } else {
             ftype_attachment_.reset();
             slope_attachment_.reset();
             stereo_attachment_.reset();
             q_attachment_.reset();
-            dynamic_attachment_.reset();
             pass_scale_attachment_.reset();
             band_label_.setText("", juce::dontSendNotification);
             filter_status_ptr_ = nullptr;
@@ -270,10 +248,6 @@ namespace zlpanel {
     }
 
     void SubLeftControlPanel::enableGain(const bool f) {
-        if (!f && dynamic_button_.getToggleState()) {
-            dynamic_button_.getButton().setToggleState(false, juce::sendNotificationSync);
-        }
-        dynamic_button_.setInterceptsMouseClicks(false, f);
         gain_label_.setAlpha(f ? 1.f : .5f);
     }
 

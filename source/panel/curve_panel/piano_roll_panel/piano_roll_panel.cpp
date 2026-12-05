@@ -280,6 +280,7 @@ namespace zlpanel {
         const std::array values{static_cast<float>(zlp::PFilterType::convertToIdx(filter_type)), lr_mode,
                                 1.f, frequency, 0.f, .707f, 0.f};
         const auto suffix = std::to_string(band);
+        band_helper::initialiseNewBand(p_ref_, band);
         for (size_t i = 0; i < ids.size(); ++i) {
             auto* parameter = p_ref_.parameters_.getParameter(ids[i] + suffix);
             updateValue(parameter, parameter->convertTo0to1(values[i]));

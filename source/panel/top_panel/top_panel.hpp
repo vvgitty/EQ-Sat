@@ -32,6 +32,8 @@ namespace zlpanel {
 
         void setScaleGradientWidth(float width);
 
+        std::function<void(int)> onSizeSelected;
+
     private:
         PluginProcessor& p_ref_;
         zlgui::UIState &base_;
@@ -46,8 +48,13 @@ namespace zlpanel {
 
         zlgui::button::ClickButton bypass_button_;
         zlgui::attachment::ButtonAttachment<true> bypass_attach_;
+        zlgui::button::ClickTextButton ab_button_, ab_match_button_, size_button_;
+        juce::ValueTree alternate_parameters_;
+        bool slot_b_{false};
 
         zlgui::button::ClickButton ext_button_;
         zlgui::attachment::ButtonAttachment<true> ext_attach_;
+
+        void showSizeMenu();
     };
 }

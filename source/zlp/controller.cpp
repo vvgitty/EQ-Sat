@@ -67,6 +67,22 @@ namespace zlp {
                 parameters.freq, getFrequencyParameterMax(sample_rate));
             return parameters;
         }
+
+        template <typename F>
+        void processRoute(std::span<float*> channels, const size_t size, const FilterStereo route, F&& process) {
+            using Splitter = zldsp::splitter::InplaceMSSplitter<float>;
+            switch (route) {
+            case FilterStereo::kStereo: process(channels); break;
+            case FilterStereo::kLeft: process(channels.first(1)); break;
+            case FilterStereo::kRight: process(channels.last(1)); break;
+            case FilterStereo::kMid:
+            case FilterStereo::kSide:
+                Splitter::split(channels[0], channels[1], size);
+                process(route == FilterStereo::kMid ? channels.first(1) : channels.last(1));
+                Splitter::combine(channels[0], channels[1], size);
+                break;
+            }
+        }
     }
 
     Controller::Controller(juce::AudioProcessor& p) :
@@ -75,6 +91,7 @@ namespace zlp {
 
     void Controller::prepare(const double sample_rate, const size_t) {
         on_bands_.reserve(kBandNum);
+        sat_bands_.reserve(kBandNum);
         sample_rate_ = sample_rate;
         prepareFFTPlans();
         fft_order_ = fft_extreme_high_->get_order();
@@ -98,11 +115,18 @@ namespace zlp {
         resizeWorkingSpace();
 
         ideal_.prepare(sample_rate);
+        sat_ideal_.prepare(sample_rate);
+        shape_ideal_.prepare(sample_rate);
 
         const size_t max_analyzer_hop = (static_cast<size_t>(1) << fft_order_) / 4;
+        for (auto& band : live_bands_) {
+            band.prepare(sample_rate, max_analyzer_hop);
+        }
         for (size_t chan = 0; chan < 2; ++chan) {
             pre_analyzer_temp_[chan].resize(max_analyzer_hop);
             side_analyzer_temp_[chan].resize(max_analyzer_hop);
+            live_source_[chan].resize(max_analyzer_hop);
+            live_color_[chan].resize(max_analyzer_hop);
         }
         analyzer_sender_.prepare(sample_rate_, max_analyzer_hop, {2, 2, 2}, 0.1);
         analyzer_sender_.setON(0, true);
@@ -118,9 +142,14 @@ namespace zlp {
         updateSoloFilter<true>(getEffectiveFilterParameters(emptys_[c_solo_idx_], sample_rate_));
 
         loudness_matcher_.prepare(sample_rate_, 2);
+        ab_matcher_.prepare(sample_rate_, 2);
+        ab_gain_.prepare(sample_rate_, 2, 0.1);
+        ab_gain_.reset();
+        ab_match_ = false;
         output_gain_dsp_.prepare(sample_rate_, 2, 0.05);
 
         to_update_fft_resolution_.check();
+        live_mode_ = a_live_mode_.load(std::memory_order::relaxed);
         updateFFTResolution();
         p_ref_.setLatencySamples(latency_.load(std::memory_order::seq_cst));
     }
@@ -129,7 +158,15 @@ namespace zlp {
         if (!to_update_.check()) {
             return;
         }
-        if (to_update_fft_resolution_.check()) {
+        const auto live = a_live_mode_.load(std::memory_order::relaxed);
+        const bool engine_changed = live != live_mode_;
+        if (engine_changed) {
+            live_mode_ = live;
+            for (auto& band : live_bands_) {
+                band.reset();
+            }
+        }
+        if (to_update_fft_resolution_.check() || engine_changed) {
             updateFFTResolution();
             triggerAsyncUpdate();
         }
@@ -138,6 +175,9 @@ namespace zlp {
         }
         if (to_update_dynamic_status_.check()) {
             updateDynamicStatus();
+        }
+        if (to_update_sat_.check()) {
+            updateSaturationStatus();
         }
         if (to_update_spec_smooth_.check()) {
             updateSpecSmooth();
@@ -208,6 +248,16 @@ namespace zlp {
         if (fft_ == nullptr) {
             return;
         }
+        const auto ab_requested = a_ab_match_.load(std::memory_order::relaxed);
+        if (to_reset_ab_match_.check() || ab_requested != ab_match_) {
+            ab_match_ = ab_requested;
+            ab_matcher_.reset();
+            ab_gain_.setGainLinear(1.f);
+        }
+        if (live_mode_) {
+            processLive(buffer, num_samples, is_bypass);
+            return;
+        }
         size_t offset = 0;
         while (offset < num_samples) {
             const size_t chunk = std::min(num_samples - offset, fft_hop_size_ - fft_count_);
@@ -232,7 +282,7 @@ namespace zlp {
         const size_t chunk1 = std::min(chunk, fft_size_ - fft_pos_);
         const size_t chunk2 = chunk - chunk1;
 
-        if (editor_on_) {
+        if (editor_on_ || ab_match_) {
             for (size_t chan = 0; chan < 2; ++chan) {
                 std::copy_n(input_fifos_[chan].data() + fft_pos_, chunk1,
                             pre_analyzer_temp_[chan].data());
@@ -243,7 +293,7 @@ namespace zlp {
                 pre_analyzer_ptrs_[chan] = pre_analyzer_temp_[chan].data();
             }
 
-            if (is_ext_side_) {
+            if (editor_on_ && is_ext_side_) {
                 for (size_t chan = 2; chan < 4; ++chan) {
                     std::copy_n(input_fifos_[chan].data() + fft_pos_, chunk1,
                                 side_analyzer_temp_[chan - 2].data());
@@ -253,7 +303,7 @@ namespace zlp {
                     }
                     side_analyzer_ptrs_[chan - 2] = side_analyzer_temp_[chan - 2].data();
                 }
-            } else {
+            } else if (editor_on_) {
                 std::fill_n(side_analyzer_temp_[0].data(), chunk, 0.0f);
                 std::fill_n(side_analyzer_temp_[1].data(), chunk, 0.0f);
                 side_analyzer_ptrs_[0] = side_analyzer_temp_[0].data();
@@ -298,6 +348,95 @@ namespace zlp {
         }
     }
 
+    void Controller::processPhase(const std::span<float*> channels, const size_t count) {
+        for (const auto band : on_bands_) {
+            if (vari_phase_[band]) {
+                processRoute(channels, count, lrms_[band], [&](auto route) { live_bands_[band].rotate(route, count); });
+            }
+        }
+    }
+
+    void Controller::processLive(const std::array<float*, 4>& buffer, const size_t count, const bool is_bypass) {
+        for (size_t start = 0; start < count;) {
+            const auto chunk = std::min(count - start, pre_analyzer_temp_[0].size());
+            std::array main{buffer[0] + start, buffer[1] + start};
+            if (editor_on_ || ab_match_) {
+                for (size_t ch = 0; ch < main.size(); ++ch) {
+                    auto* pre = pre_analyzer_temp_[ch].data();
+                    auto* side = side_analyzer_temp_[ch].data();
+                    std::copy_n(main[ch], chunk, pre);
+                    pre_analyzer_ptrs_[ch] = pre;
+                    if (is_ext_side_ && buffer[ch + 2] != nullptr) {
+                        std::copy_n(buffer[ch + 2] + start, chunk, side);
+                    } else {
+                        std::fill_n(side, chunk, 0.f);
+                    }
+                    side_analyzer_ptrs_[ch] = side;
+                }
+            }
+            if (!is_bypass) {
+                // Capture the dry input before the EQ so each color band saturates only its own signal.
+                if (!sat_bands_.empty()) {
+                    for (size_t ch = 0; ch < main.size(); ++ch) {
+                        std::copy_n(main[ch], chunk, live_source_[ch].data());
+                    }
+                }
+                for (size_t route = 0; route < channel_datas_.size(); ++route) {
+                    for (const auto band : channel_datas_[route].bands) {
+                        if (!vari_phase_[band]) {
+                            processRoute(main, chunk, lrms_[band], [&](auto channels) { live_bands_[band].filter(channels, chunk); });
+                        }
+                    }
+                }
+                if (!sat_bands_.empty()) {
+                    for (const auto band : sat_bands_) {
+                        std::array color{live_color_[0].data(), live_color_[1].data()};
+                        auto& filter = live_bands_[band];
+                        const auto drive = sat_drive_lin_[band];
+                        const auto mix = sat_mix_[band];
+                        const auto type = sat_type_[band];
+                        const auto pre = sat_pregain_lin_[band];
+                        // Drive/Mix (and pre-gain) alone set the amount; the band's EQ gain is not folded in.
+                        switch (lrms_[band]) {
+                        case FilterStereo::kStereo:
+                            for (size_t ch = 0; ch < main.size(); ++ch) {
+                                std::copy_n(live_source_[ch].data(), chunk, color[ch]);
+                            }
+                            filter.color(color, chunk, drive, mix, type, pre);
+                            for (size_t ch = 0; ch < main.size(); ++ch) {
+                                for (size_t i = 0; i < chunk; ++i) { main[ch][i] += color[ch][i]; }
+                            }
+                            break;
+                        case FilterStereo::kLeft:
+                        case FilterStereo::kRight: {
+                            const size_t ch = lrms_[band] == FilterStereo::kLeft ? 0 : 1;
+                            std::copy_n(live_source_[ch].data(), chunk, color[0]);
+                            filter.color({color.data(), 1}, chunk, drive, mix, type, pre);
+                            for (size_t i = 0; i < chunk; ++i) { main[ch][i] += color[0][i]; }
+                            break;
+                        }
+                        case FilterStereo::kMid:
+                        case FilterStereo::kSide: {
+                            const auto sign = lrms_[band] == FilterStereo::kMid ? 1.f : -1.f;
+                            for (size_t i = 0; i < chunk; ++i) {
+                                color[0][i] = 0.5f * (live_source_[0][i] + sign * live_source_[1][i]);
+                            }
+                            filter.color({color.data(), 1}, chunk, drive, mix, type, pre);
+                            for (size_t i = 0; i < chunk; ++i) {
+                                main[0][i] += color[0][i];
+                                main[1][i] += sign * color[0][i];
+                            }
+                            break;
+                        }
+                        }
+                    }
+                }
+            }
+            processOutputChunk(buffer, start, chunk, is_bypass);
+            start += chunk;
+        }
+    }
+
     void Controller::processFrame(const bool is_bypass) {
         const bool needs_detector = side_status_ != SideStatus::kNotRequired;
         const bool share_main_fft = needs_detector && !is_ext_side_;
@@ -322,7 +461,15 @@ namespace zlp {
             forwardInputPair(kMainInput);
         }
         if (!is_bypass) {
+            // Stash the pre-EQ (dry) spectrum so each color band saturates only its own signal.
+            if (!dynamic_delta_on_ && !sat_bands_.empty()) {
+                for (size_t chan = 0; chan < 2; ++chan) {
+                    std::copy_n(fft_out_reals_[chan].data(), num_bin_, sat_dry_re_[chan].data());
+                    std::copy_n(fft_out_imags_[chan].data(), num_bin_, sat_dry_im_[chan].data());
+                }
+            }
             applyMainResponse(dynamic_delta_on_);
+            applySaturation();
         }
         for (size_t chan = 0; chan < fft_out_reals_.size(); ++chan) {
             fft_->backward({fft_out_reals_[chan].data(), fft_out_imags_[chan].data()}, fft_ins_[chan].data()); // NOLINT
@@ -943,6 +1090,9 @@ namespace zlp {
         }
         const bool solo_active = editor_on_ && c_solo_on_;
         if (!solo_active) {
+            if (!is_bypass && (live_mode_ || !dynamic_delta_on_)) {
+                processPhase(post_analyzer_ptrs_, chunk);
+            }
             if (editor_on_ && loudness_matcher_on_) {
                 loudness_matcher_.processPre(pre_analyzer_ptrs_, chunk);
                 loudness_matcher_.processPost(post_analyzer_ptrs_, chunk);
@@ -951,6 +1101,17 @@ namespace zlp {
                 output_gain_dsp_.process<true>(post_analyzer_ptrs_, chunk);
             } else {
                 output_gain_dsp_.process<false>(post_analyzer_ptrs_, chunk);
+            }
+            if (ab_match_ && !is_bypass) {
+                ab_matcher_.processPre(pre_analyzer_ptrs_, chunk);
+                ab_matcher_.processPost(post_analyzer_ptrs_, chunk);
+                const auto diff = ab_matcher_.getDiff();
+                ab_gain_.setGainDecibels(std::isfinite(diff) ? std::clamp(-diff, -18.f, 18.f) : 0.f);
+            }
+            if (is_bypass) {
+                ab_gain_.process<true>(post_analyzer_ptrs_, chunk);
+            } else {
+                ab_gain_.process(post_analyzer_ptrs_, chunk);
             }
         }
 
@@ -1031,6 +1192,35 @@ namespace zlp {
         }
         }
         if (!is_bypass) {
+            // The solo path replaces the output with this band only, so its Color must be applied
+            // here or it would be inaudible while soloing. The band is already isolated by solo_filter_.
+            const auto solo_band = c_solo_idx_;
+            if (sat_on_[solo_band] && sat_mix_[solo_band] > 0.f) {
+                const auto drive = sat_drive_lin_[solo_band];
+                const auto mix = sat_mix_[solo_band];
+                const auto pre = sat_pregain_lin_[solo_band];
+                const auto type = sat_type_[solo_band];
+                // Compensate the loudness the shaper adds (pre-gain + clipping): reduce only.
+                float energy_dry = 0.f, energy_wet = 0.f;
+                for (auto* pointer : solo_pointers_) {
+                    for (size_t i = 0; i < chunk; ++i) {
+                        const auto x = pointer[i];
+                        const auto wet = zldsp::saturation::shapeSample(x * pre, drive, type);
+                        energy_dry += x * x;
+                        energy_wet += wet * wet;
+                    }
+                }
+                const auto comp = energy_wet > 1e-20f
+                    ? std::clamp(std::sqrt(energy_dry / energy_wet), 0.05f, 1.f)
+                    : 1.f;
+                for (auto* pointer : solo_pointers_) {
+                    for (size_t i = 0; i < chunk; ++i) {
+                        const auto x = pointer[i];
+                        const auto wet = zldsp::saturation::shapeSample(x * pre, drive, type) * comp;
+                        pointer[i] = x + mix * (wet - x);
+                    }
+                }
+            }
             solo_gain_dsp_.process(solo_pointers_, chunk);
             std::copy_n(solo_pointers_[0], chunk, post_analyzer_ptrs_[0]);
             std::copy_n(solo_pointers_[1], chunk, post_analyzer_ptrs_[1]);
@@ -1038,6 +1228,9 @@ namespace zlp {
     }
 
     void Controller::prepareFFTPlans() {
+        // The plans are recreated below; drop the raw selection first so nothing (e.g. the working-space
+        // recalculation on a re-prepare) dereferences a destroyed RFFT before updateFFTResolution reselects it.
+        fft_ = nullptr;
         const auto fft_medium_order = getMediumFFTOrder(sample_rate_);
         fft_extreme_low_ = std::make_unique<zldsp::fft::RFFT<float>>(fft_medium_order - 3);
         fft_very_low_ = std::make_unique<zldsp::fft::RFFT<float>>(fft_medium_order - 2);
@@ -1088,6 +1281,36 @@ namespace zlp {
             fifo.resize(num_bin_);
         }
         dynamic_band_response_.resize(num_bin_effective_);
+
+        sat_ws_.resize(num_bin_);
+        zldsp::filter::IdealBase<float>::calculateWs(sat_ws_);
+        for (auto& mask : sat_mask_) {
+            if (mask.size() != num_bin_) {
+                mask.assign(num_bin_, 0.f);
+            }
+        }
+        sat_src_re_.resize(num_bin_);
+        sat_src_im_.resize(num_bin_);
+        sat_re_.resize(num_bin_);
+        sat_im_.resize(num_bin_);
+        sat2_re_.resize(num_bin_);
+        sat2_im_.resize(num_bin_);
+        sat_delta_re_.resize(num_bin_);
+        sat_delta_im_.resize(num_bin_);
+        sat_time_.resize(fft_size_);
+        for (size_t chan = 0; chan < 2; ++chan) {
+            // Every color branch is fed its own dry input (not the summed post-EQ mix),
+            // so one band's saturation never hears another band's boosted content.
+            sat_dry_re_[chan].resize(num_bin_);
+            sat_dry_im_[chan].resize(num_bin_);
+        }
+        shape_mag_.resize(num_bin_effective_);
+        calibrateSatRoundGain();
+        for (size_t band = 0; band < kBandNum; ++band) {
+            if (sat_on_[band]) {
+                buildSatMask(band);
+            }
+        }
 
         for (auto& response : spec_response_) {
             response.prepare(fft_size_);
@@ -1152,7 +1375,7 @@ namespace zlp {
         fft_pos_ = 0;
         fft_count_ = 0;
 
-        latency_.store(static_cast<int>(fft_->get_size()), std::memory_order::seq_cst);
+        latency_.store(live_mode_ ? 0 : static_cast<int>(fft_->get_size()), std::memory_order::seq_cst);
 
         std::ranges::fill(to_update_bases_, true);
         std::ranges::fill(to_update_channel_static_, true);
@@ -1163,6 +1386,7 @@ namespace zlp {
         to_update_lrms_.signal();
         to_update_spec_response_.signal();
         to_update_channel_data_.signal();
+        to_update_sat_.signal();
         to_update_spec_smooth_.signal();
         to_update_spec_tilt_.signal();
         to_update_spec_gate_.signal();
@@ -1196,6 +1420,7 @@ namespace zlp {
         to_update_lrms_.signal();
         to_update_spec_response_.signal();
         to_update_channel_data_.signal();
+        to_update_sat_.signal();
     }
 
     void Controller::updateDynamicStatus() {
@@ -1212,7 +1437,8 @@ namespace zlp {
                 to_update_spec_threshold_[band].signal();
             }
 
-            const auto dynamic_on = a_dynamic_on_[band].load(std::memory_order::relaxed);
+            const auto dynamic_on = a_dynamic_on_[band].load(std::memory_order::relaxed)
+                && !a_vari_phase_[band].load(std::memory_order::relaxed);
             has_dynamic_bands_ |= dynamic_on;
             if (dynamic_on != dynamic_on_[band]) {
                 dynamic_on_[band] = dynamic_on;
@@ -1333,19 +1559,31 @@ namespace zlp {
                     }
                 }
                 ideal_.setScale(scales_[band].load(std::memory_order::relaxed));
+                const auto shape = a_shape_[band].load(std::memory_order::relaxed);
+                const auto phase = a_vari_phase_[band].load(std::memory_order::relaxed);
                 if (base_changed) {
                     if (c_solo_on_ && c_solo_idx_ == band) {
                         updateSoloFilter<false>(paras);
                     }
-                    spec_response_[band].updateBaseResponse(paras, ideal_, ws_);
-                    sgc_values_[band] = zldsp::filter::getGainCompensation(paras);
+                    if (vari_phase_[band] != phase) {
+                        live_bands_[band].reset();
+                    }
+                    vari_phase_[band] = phase;
+                    live_bands_[band].configure(paras, shape, scales_[band].load(std::memory_order::relaxed));
+                    auto response = paras;
+                    if (phase) { response.filter_type = zldsp::filter::kAllPass; response.order = 2; }
+                    spec_response_[band].updateBaseResponse(response, ideal_, ws_, shape, shape_ideal_, shape_mag_);
+                    sgc_values_[band] = phase ? 0.0 : zldsp::filter::getGainCompensation(paras);
                     const auto lrms = static_cast<size_t>(lrms_[band]);
                     to_update_channel_static_[lrms] = true;
                     channel_needs_update = true;
+                    if (sat_on_[band]) {
+                        buildSatMask(band);
+                    }
                 }
                 if (dynamic_on_[band]) {
                     paras.gain = static_cast<double>(empty_target_gains_[band].load(std::memory_order::relaxed));
-                    spec_response_[band].updateDiffResponse(paras, ideal_, ws_);
+                    spec_response_[band].updateDiffResponse(paras, ideal_, ws_, shape, shape_ideal_, shape_mag_);
                     const auto lrms = static_cast<size_t>(lrms_[band]);
                     to_update_channel_smooth_bounds_[lrms] = true;
                     channel_needs_update = true;
@@ -1575,4 +1813,193 @@ namespace zlp {
             solo_filter_.updateParas(paras);
         }
     }
+
+    void Controller::updateSaturationStatus() {
+        for (size_t band = 0; band < kBandNum; ++band) {
+            sat_on_[band] = a_sat_on_[band].load(std::memory_order::relaxed);
+            sat_type_[band] = a_sat_type_[band].load(std::memory_order::relaxed);
+        }
+        sat_bands_.clear();
+        for (const auto band : on_bands_) {
+            if (!sat_on_[band]) {
+                continue;
+            }
+            const auto drive = a_sat_drive_[band].load(std::memory_order::relaxed);
+            const auto pregain = a_sat_pregain_[band].load(std::memory_order::relaxed);
+            const auto mix = a_sat_mix_[band].load(std::memory_order::relaxed);
+            const auto amount = std::clamp(drive * 0.01f, 0.f, 1.f);
+            sat_drive_lin_[band] = static_cast<float>(zldsp::chore::decibelsToGain(24.0 * amount * amount));
+            sat_pregain_lin_[band] = static_cast<float>(zldsp::chore::decibelsToGain(pregain));
+            // Fade the nonlinearity in near zero instead of switching it on at unity drive.
+            sat_mix_[band] = std::clamp(mix * 0.01f, 0.f, 1.f) * std::min(1.f, 5.f * amount);
+            if (amount > 0.f && sat_mix_[band] > 0.f) {
+                sat_bands_.push_back(band);
+            }
+        }
+    }
+
+    void Controller::buildSatMask(const size_t band) {
+        if (sat_ws_.size() != num_bin_ || sat_mask_[band].size() != num_bin_) {
+            return;
+        }
+        auto paras = getEffectiveFilterParameters(emptys_[band], sample_rate_);
+        sat_filter_return_[band] = zldsp::filter::isPass(paras.filter_type);
+        // Saturation is driven by Drive/Mix only: the band's EQ gain is deliberately not folded in,
+        // so a flat (0 dB) band saturates exactly as hard as a boosted one.
+        if (!sat_filter_return_[band]) {
+            paras.filter_type = zldsp::filter::kBandPass;
+            paras.order = std::max(size_t{2}, paras.order);
+        } else if (pass_scale_on_[band].load(std::memory_order::relaxed)) {
+            paras.filter_type = zldsp::filter::isLowPass(paras.filter_type)
+                ? zldsp::filter::kScaledLowPass : zldsp::filter::kScaledHighPass;
+        }
+        paras.gain = 0.0;
+        sat_ideal_.setScale(scales_[band].load(std::memory_order::relaxed));
+        sat_ideal_.forceUpdate(paras);
+        auto& mask = sat_mask_[band];
+        sat_ideal_.updateMagnitudeSquare(sat_ws_, mask);
+        float peak = 0.f;
+        for (size_t i = 0; i < mask.size(); ++i) {
+            peak = std::max(peak, mask[i]);
+        }
+        if (peak <= 1e-20f) {
+            std::ranges::fill(mask, 0.f);
+            return;
+        }
+        const auto inv = 1.f / peak;
+        for (size_t i = 0; i < mask.size(); ++i) {
+            mask[i] = std::sqrt(std::max(mask[i] * inv, 0.f));
+        }
+    }
+
+    void Controller::calibrateSatRoundGain() {
+        if (fft_ == nullptr || sat_time_.size() != fft_size_
+            || sat_re_.size() != num_bin_ || sat_im_.size() != num_bin_) {
+            return;
+        }
+        std::ranges::fill(sat_time_, 0.f);
+        sat_time_[0] = 1.f;
+        fft_->forward(sat_time_.data(), {sat_re_.data(), sat_im_.data()}); // NOLINT
+        fft_->backward({sat_re_.data(), sat_im_.data()}, sat_time_.data()); // NOLINT
+        const auto gain = sat_time_[0];
+        sat_round_gain_ = std::abs(gain) > 1e-12f ? gain : 1.f;
+    }
+
+
+    void Controller::renderSatDelta(const float* re, const float* im, const float* mask,
+                                    const float* return_mask, const float g, const float mix,
+                                    const float pre, const zldsp::saturation::SatType type) {
+        for (size_t i = 0; i < num_bin_; ++i) {
+            sat_re_[i] = mask[i] * re[i];
+            sat_im_[i] = mask[i] * im[i];
+        }
+        sat_im_[0] = 0.f;
+        sat_im_[num_bin_ - 1] = 0.f;
+        fft_->backward({sat_re_.data(), sat_im_.data()}, sat_time_.data()); // NOLINT
+        const auto win_scale = 2.f / static_cast<float>(fft_size_);
+        const auto to_audio = 1.f / (sat_round_gain_ * win_scale);
+        // Measure how much the shaper raised the level (pre-gain + drive clipping) and scale the wet
+        // signal back toward the dry level, so pushing in / clipping never makes the band louder. Only
+        // attenuation is applied; if the shaper is quiet the factor stays at unity.
+        float energy_dry = 0.f, energy_wet = 0.f;
+        for (size_t i = 0; i < fft_size_; ++i) {
+            const auto sample = sat_time_[i] * to_audio;
+            const auto wet = zldsp::saturation::shapeSample(sample * pre, g, type);
+            energy_dry += sample * sample;
+            energy_wet += wet * wet;
+        }
+        const auto comp = energy_wet > 1e-20f
+            ? std::clamp(std::sqrt(energy_dry / energy_wet), 0.05f, 1.f)
+            : 1.f;
+        for (size_t i = 0; i < fft_size_; ++i) {
+            const auto sample = sat_time_[i] * to_audio;
+            const auto wet = zldsp::saturation::shapeSample(sample * pre, g, type) * comp;
+            sat_time_[i] = (wet - sample) * win_scale;
+        }
+        fft_->forward(sat_time_.data(), {sat2_re_.data(), sat2_im_.data()}); // NOLINT
+        for (size_t i = 0; i < num_bin_; ++i) {
+            const auto weight = mix * (return_mask != nullptr ? return_mask[i] : 1.f);
+            sat_delta_re_[i] = weight * sat2_re_[i];
+            sat_delta_im_[i] = weight * sat2_im_[i];
+        }
+        // a waveshaper may add a DC component; drop it so the output stays DC free
+        sat_delta_re_[0] = 0.f;
+        sat_delta_im_[0] = 0.f;
+        sat_delta_im_[num_bin_ - 1] = 0.f;
+    }
+
+    void Controller::addSatDelta(const size_t chan, const float sign) {
+        auto* HWY_RESTRICT re = fft_out_reals_[chan].data();
+        auto* HWY_RESTRICT im = fft_out_imags_[chan].data();
+        for (size_t i = 0; i < num_bin_; ++i) {
+            re[i] += sign * sat_delta_re_[i];
+            im[i] += sign * sat_delta_im_[i];
+        }
+    }
+
+
+    void Controller::applySaturation() {
+        if (dynamic_delta_on_ || sat_bands_.empty() || fft_ == nullptr) {
+            return;
+        }
+        // Each color branch reads the dry input (stashed in processFrame) and masks only its own
+        // region; the harmonic returns still sum in parallel, but no branch hears another band.
+        for (const auto band : sat_bands_) {
+            const auto* mask = sat_mask_[band].data();
+            const auto* return_mask = sat_filter_return_[band] ? mask : nullptr;
+            const auto g = sat_drive_lin_[band];
+            const auto mix = sat_mix_[band];
+            const auto pre = sat_pregain_lin_[band];
+            const auto type = sat_type_[band];
+            const auto render_channel = [&](size_t chan) {
+                renderSatDelta(sat_dry_re_[chan].data(), sat_dry_im_[chan].data(), mask, return_mask, g, mix, pre, type);
+                addSatDelta(chan, 1.f);
+            };
+            switch (lrms_[band]) {
+            case FilterStereo::kStereo: {
+                render_channel(0);
+                render_channel(1);
+                break;
+            }
+            case FilterStereo::kLeft: {
+                render_channel(0);
+                break;
+            }
+            case FilterStereo::kRight: {
+                render_channel(1);
+                break;
+            }
+            case FilterStereo::kMid: {
+                const auto* l_re = sat_dry_re_[0].data();
+                const auto* l_im = sat_dry_im_[0].data();
+                const auto* r_re = sat_dry_re_[1].data();
+                const auto* r_im = sat_dry_im_[1].data();
+                for (size_t i = 0; i < num_bin_; ++i) {
+                    sat_src_re_[i] = 0.5f * (l_re[i] + r_re[i]);
+                    sat_src_im_[i] = 0.5f * (l_im[i] + r_im[i]);
+                }
+                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), mask, return_mask, g, mix, pre, type);
+                addSatDelta(0, 1.f);
+                addSatDelta(1, 1.f);
+                break;
+            }
+            case FilterStereo::kSide: {
+                const auto* l_re = sat_dry_re_[0].data();
+                const auto* l_im = sat_dry_im_[0].data();
+                const auto* r_re = sat_dry_re_[1].data();
+                const auto* r_im = sat_dry_im_[1].data();
+                for (size_t i = 0; i < num_bin_; ++i) {
+                    sat_src_re_[i] = 0.5f * (l_re[i] - r_re[i]);
+                    sat_src_im_[i] = 0.5f * (l_im[i] - r_im[i]);
+                }
+                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), mask, return_mask, g, mix, pre, type);
+                addSatDelta(0, 1.f);
+                addSatDelta(1, -1.f);
+                break;
+            }
+            }
+        }
+    }
+
+
 }

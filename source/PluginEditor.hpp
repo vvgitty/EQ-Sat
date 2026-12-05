@@ -68,6 +68,7 @@ private:
     void updateIsShowing();
 
     void schedulePropertySave();
+    void rememberWindowSize();
 
     void flushPendingPropertySave();
 

@@ -30,6 +30,27 @@ namespace {
         const auto child = parent.getChildWithName(type);
         return child.isValid() ? child : parent.getChildWithName(legacy_type);
     }
+
+    void fillMissingParameters(juce::ValueTree& state, const juce::AudioProcessor& processor) {
+        static const juce::Identifier id_key("id"), value_key("value"), param_type("PARAM");
+        juce::StringArray ids;
+        for (const auto& node : state) {
+            if (node.hasType(param_type)) {
+                ids.add(node[id_key].toString());
+            }
+        }
+        for (const auto* parameter : processor.getParameters()) {
+            if (const auto* ranged = dynamic_cast<const juce::RangedAudioParameter*>(parameter)) {
+                const auto& id = ranged->getParameterID();
+                if (!ids.contains(id)) {
+                    juce::ValueTree node{param_type};
+                    node.setProperty(id_key, id, nullptr);
+                    node.setProperty(value_key, ranged->convertFrom0to1(ranged->getDefaultValue()), nullptr);
+                    state.addChild(node, -1, nullptr);
+                }
+            }
+        }
+    }
 }
 
 //==============================================================================
@@ -51,6 +72,7 @@ PluginProcessor::PluginProcessor() :
     for (size_t i = 0; i < zlp::kBandNum; ++i) {
         filter_attachments_[i] = std::make_unique<zlp::FilterAttach>(*this, parameters_, controller_, i);
         filter_dynamic_attachments_[i] = std::make_unique<zlp::FilterDynamicAttach>(*this, parameters_, controller_, i);
+        sat_attachments_[i] = std::make_unique<zlp::SatAttach>(*this, parameters_, controller_, i);
     }
     chore_attach_ = std::make_unique<zlp::ChoreAttach>(*this, parameters_, controller_);
 }
@@ -98,7 +120,7 @@ void PluginProcessor::changeProgramName(int, const juce::String&) {
 void PluginProcessor::prepareToPlay(const double sample_rate, const int samples_per_block) {
     sample_rate_.store(sample_rate, std::memory_order::relaxed);
 
-    dummy_main_.resize(static_cast<size_t>(samples_per_block));
+    dummy_main_.resize(static_cast<size_t>(std::max(1, samples_per_block)));
     const juce::PluginHostType hostType;
     update_channel_layout_per_call_ = hostType.isMaschine();
 
@@ -177,10 +199,13 @@ void PluginProcessor::setStateInformation(const void* data, const int size_in_by
         return;
     }
 
-    parameters_.replaceState(copyWithType(parameter_state,
-                                          juce::Identifier(zlstate::schema::kParameterState)));
-    parameters_NA_.replaceState(copyWithType(non_automatable_state,
-                                             juce::Identifier(zlstate::schema::kNonAutomatableState)));
+    auto migrated = copyWithType(parameter_state, juce::Identifier(zlstate::schema::kParameterState));
+    auto migrated_na = copyWithType(non_automatable_state, juce::Identifier(zlstate::schema::kNonAutomatableState));
+    fillMissingParameters(migrated, *this);
+    fillMissingParameters(migrated_na, dummy_processor_);
+    parameters_.replaceState(migrated);
+    parameters_NA_.replaceState(migrated_na);
+    controller_.resetABMatch();
 }
 
 void PluginProcessor::updateChannelLayout() {
@@ -227,33 +252,23 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<float>& buffer, con
     const auto ext_side = controller_.getExtSide();
     const auto num_samples = static_cast<size_t>(buffer.getNumSamples());
     switch (channel_layout_) {
-    case kMain1Aux0: {
-        pointers_[0] = buffer.getWritePointer(0);
-        zldsp::vector::copy(pointers_[1], pointers_[0], num_samples);
-
-        controller_.process(pointers_, num_samples, bypass);
-        break;
-    }
-    case kMain1Aux1: {
-        pointers_[0] = buffer.getWritePointer(0);
-        zldsp::vector::copy(pointers_[1], pointers_[0], num_samples);
-        if (ext_side) {
-            pointers_[2] = buffer.getWritePointer(1);
-            pointers_[3] = pointers_[2];
-        }
-
-        controller_.process(pointers_, num_samples, bypass);
-        break;
-    }
+    case kMain1Aux0:
+    case kMain1Aux1:
     case kMain1Aux2: {
-        pointers_[0] = buffer.getWritePointer(0);
-        zldsp::vector::copy(pointers_[1], pointers_[0], num_samples);
-        if (ext_side) {
-            pointers_[2] = buffer.getWritePointer(1);
-            pointers_[3] = buffer.getWritePointer(2);
+        if (dummy_main_.empty()) {
+            return;
         }
-
-        controller_.process(pointers_, num_samples, bypass);
+        for (size_t offset = 0; offset < num_samples;) {
+            const auto count = std::min(num_samples - offset, dummy_main_.size());
+            const auto start = static_cast<int>(offset);
+            pointers_[0] = buffer.getWritePointer(0, start);
+            pointers_[1] = dummy_main_.data();
+            zldsp::vector::copy(pointers_[1], pointers_[0], count);
+            pointers_[2] = ext_side && channel_layout_ != kMain1Aux0 ? buffer.getWritePointer(1, start) : nullptr;
+            pointers_[3] = ext_side && channel_layout_ == kMain1Aux2 ? buffer.getWritePointer(2, start) : pointers_[2];
+            controller_.process(pointers_, count, bypass);
+            offset += count;
+        }
         break;
     }
     case kMain2Aux0: {

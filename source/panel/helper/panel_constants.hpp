@@ -63,10 +63,14 @@ namespace zlpanel {
         return static_cast<int>(std::round(font_size * 1.25f));
     }
 
-    inline int getBottomAreaHeight(const float font_size) {
+    inline int getBandControlHeight(const float font_size) {
         const auto box_height = getBoxHeight(font_size);
         const auto button_height = getButtonSize(font_size);
         const auto padding = getPaddingSize(font_size);
-        return 3 * box_height + button_height + 5 * padding + getBottomPadding(font_size);
+        return 3 * box_height + 3 * button_height + 5 * padding;
+    }
+
+    inline int getBottomAreaHeight(const float font_size) {
+        return getBandControlHeight(font_size) + getBottomPadding(font_size);
     }
 }

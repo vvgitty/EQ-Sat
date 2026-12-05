@@ -37,7 +37,7 @@ namespace zlp {
         static constexpr std::array kIDs{
             PFilterStatus::kID, PFilterType::kID, POrder::kID, PLRMode::kID,
             PFreq::kID, PGain::kID, PQ::kID, PPassScaleON::kID, PPassScaleV::kID,
-            PTargetGain::kID
+            PTargetGain::kID, PShape::kID, PVariPhase::kID
         };
 
         void parameterChanged(const juce::String& parameter_ID, float value) override;

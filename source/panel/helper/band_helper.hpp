@@ -15,6 +15,22 @@
 #include "juce_parameter_value.hpp"
 
 namespace zlpanel::band_helper {
+    inline constexpr float kNewBandDrive = 30.f;
+
+    inline bool isDeltaMonitoring(const juce::AudioProcessorValueTreeState& parameters) {
+        if (getValue(parameters, zlp::PEngineMode::kID) > .5f) { return false; }
+        for (size_t band = 0; band < zlp::kBandNum; ++band) {
+            const auto suffix = std::to_string(band);
+            if (getValue(parameters, zlp::PDynamicDelta::kID + suffix) > .5f
+                && getValue(parameters, zlp::PDynamicON::kID + suffix) > .5f
+                && getValue(parameters, zlp::PVariPhase::kID + suffix) < .5f
+                && getValue(parameters, zlp::PFilterStatus::kID + suffix) > 1.5f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     inline zldsp::filter::FilterType getInitialFilterType(const float frequency, const float gain_portion = 0.f) {
         if (frequency < 20.f && std::abs(gain_portion) < .2f) {
             return zldsp::filter::kHighPass;
@@ -90,10 +106,24 @@ namespace zlpanel::band_helper {
 
     inline void turnOffBand(PluginProcessor& p, const size_t band) {
         const auto band_s = std::to_string(band);
-        updateValue(p.parameters_.getParameter(zlp::PDynamicDelta::kID + band_s), 0.f);
-        updateValue(p.parameters_.getParameter(zlp::PPassScaleON::kID + band_s), 0.f);
-        updateValue(p.parameters_.getParameter(zlp::PPassScaleV::kID + band_s), 1.f);
         updateValue(p.parameters_.getParameter(zlp::PFilterStatus::kID + band_s), 0.f);
+        for (const auto* id : {zlp::PDynamicON::kID, zlp::PDynamicBypass::kID, zlp::PDynamicDelta::kID,
+                              zlp::PDynamicMode::kID, zlp::PThresholdAbs::kID, zlp::PThresholdBand::kID,
+                              zlp::PThresholdRel::kID, zlp::PKneeW::kID, zlp::PAttack::kID, zlp::PRelease::kID,
+                              zlp::PTargetGain::kID, zlp::PPassScaleON::kID, zlp::PPassScaleV::kID,
+                              zlp::PSatON::kID, zlp::PSatDrive::kID, zlp::PSatPreGain::kID,
+                              zlp::PSatMix::kID, zlp::PSatType::kID,
+                              zlp::PShape::kID, zlp::PVariPhase::kID}) {
+            auto* parameter = p.parameters_.getParameter(id + band_s);
+            updateValue(parameter, parameter->getDefaultValue());
+        }
+    }
+
+    // Only called for fresh UI-created bands, not when restoring saved parameters.
+    inline void initialiseNewBand(PluginProcessor& p, const size_t band) {
+        turnOffBand(p, band);
+        auto* drive = p.parameters_.getParameter(zlp::PSatDrive::kID + std::to_string(band));
+        updateValue(drive, drive->convertTo0to1(kNewBandDrive));
     }
 
     inline void turnOffBand(PluginProcessor& p, const size_t band, juce::SelectedItemSet<size_t>& items_set) {

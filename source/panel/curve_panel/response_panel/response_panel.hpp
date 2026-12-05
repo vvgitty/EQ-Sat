@@ -54,7 +54,8 @@ namespace zlpanel {
             zlp::PFilterType::kID, zlp::POrder::kID, zlp::PFreq::kID, zlp::PGain::kID, zlp::PQ::kID,
             zlp::PPassScaleON::kID, zlp::PPassScaleV::kID,
             zlp::PDynamicON::kID,
-            zlp::PTargetGain::kID
+            zlp::PTargetGain::kID,
+            zlp::PShape::kID, zlp::PVariPhase::kID
         };
 
         static constexpr size_t kNumPoints = 400;
@@ -96,6 +97,9 @@ namespace zlpanel {
             static_cast<std::vector<float>::difference_type>(kNumPoints)};
 
         std::array<zldsp::filter::Ideal<float, zlp::Controller::kFilterSize>, zlp::kBandNum> ideal_{};
+        zldsp::filter::Ideal<float, zlp::Controller::kFilterSize> shape_ideal_{};
+        zldsp::vector::aligned_vector<float> shape_mag_{};
+        std::array<std::atomic<float>, zlp::kBandNum> shape_{};
 
         std::array<zldsp::vector::aligned_vector<float>, zlp::kBandNum> base_mags_;
         std::array<zldsp::vector::aligned_vector<float>, zlp::kBandNum> target_mags_;
@@ -115,6 +119,7 @@ namespace zlpanel {
 
         std::array<std::atomic<zlp::FilterStatus>, zlp::kBandNum> filter_status_{};
         std::array<zlp::FilterStatus, zlp::kBandNum> c_filter_status_{};
+        std::array<std::atomic<bool>, zlp::kBandNum> vari_phase_{};
         zlchore::thread::Notifier to_update_filter_status_{};
 
         std::array<std::atomic<int>, zlp::kBandNum> lr_modes_{};
@@ -143,6 +148,9 @@ namespace zlpanel {
         bool updateCurveMags();
 
         static float getButtonMag(const zldsp::filter::FilterParameters& para);
+
+        void applyShapeToMags(size_t band, const zldsp::filter::FilterParameters& para,
+                              zldsp::vector::aligned_vector<float>& mags);
 
         void updateDraggerPositions();
 

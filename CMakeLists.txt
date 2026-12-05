@@ -41,6 +41,16 @@ set(BUNDLE_ID "com.zlaudio.plugins")
 
 set(LV2URI "https://github.com/ZL-Audio/ZLSpectrumEqualizer")
 
+option(ZL_EQ_DISTINCT_ID "Build EQ-Sat as a separate plug-in instead of replacing legacy instances" OFF)
+if (ZL_EQ_DISTINCT_ID)
+    set(PRODUCT_NAME "EQ-Sat")
+    set(COMPANY_NAME "EQ-Sat")
+    set(PLUGIN_CODE "Esat")
+    set(PLUGIN_MANUFACTURER_CODE "Vvgt")
+    set(BUNDLE_ID "com.vvgitty.eqsat")
+    set(LV2URI "https://github.com/vvgitty/EQ-Sat")
+endif ()
+
 # For simplicity, the name of the CMake project is also the name of the target
 project(${PROJECT_NAME} VERSION ${CURRENT_VERSION})
 
@@ -49,8 +59,8 @@ if (NOT DEFINED ZL_JUCE_COPY_PLUGIN)
 endif ()
 
 if (NOT DEFINED ZL_EQ_BAND_NUM)
-    message(STATUS "Compiling with default band number: 24")
-    add_definitions(-DZL_EQ_BAND_NUM=24)
+    message(STATUS "Compiling with default band number: 6")
+    add_definitions(-DZL_EQ_BAND_NUM=6)
 else ()
     message(STATUS "Compiling with custom band number: ${ZL_EQ_BAND_NUM}")
     add_definitions(-DZL_EQ_BAND_NUM=${ZL_EQ_BAND_NUM})
@@ -104,7 +114,7 @@ juce_add_plugin("${PROJECT_NAME}"
         COMPANY_NAME "${COMPANY_NAME}"
         BUNDLE_ID "${BUNDLE_ID}"
 
-        COPY_PLUGIN_AFTER_BUILD ${ZL_JUCE_COPY_PLUGIN}
+        COPY_PLUGIN_AFTER_BUILD FALSE
         AAX_COPY_DIR "${JUCE_AAX_COPY_DIR}"
 
         # Change me!
@@ -136,6 +146,21 @@ juce_add_plugin("${PROJECT_NAME}"
         PRODUCT_NAME "${PRODUCT_NAME}"
         ZL_EQ_BAND_NUM "${ZL_EQ_BAND_NUM}"
 )
+
+# Sign the bundles after JUCE generates their resources and before its optional
+# copy step. Release packaging can replace these local ad-hoc signatures.
+if (APPLE AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    foreach (format AU VST3)
+        if (TARGET ${PROJECT_NAME}_${format})
+            add_custom_command(TARGET ${PROJECT_NAME}_${format} POST_BUILD
+                COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}_${format}>"
+                VERBATIM)
+        endif ()
+    endforeach ()
+endif ()
+if (ZL_JUCE_COPY_PLUGIN)
+    juce_enable_copy_plugin_step(${PROJECT_NAME})
+endif ()
 
 # On Linux, JUCE adds -Wl,--no-undefined by default.
 # This prevents shared libraries (like VST3) from having unresolved sanitizer symbols.
@@ -199,6 +224,9 @@ target_compile_definitions(SharedCode
         #        JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1
         JUCE_SILENCE_XCODE_15_LINKER_WARNING=1
 )
+if (ZL_EQ_DISTINCT_ID)
+    target_compile_definitions(SharedCode INTERFACE ZL_EQ_DISTINCT_ID=1)
+endif ()
 
 # Link to any other modules you added (with juce_add_module) here!
 # Usually JUCE modules must have PRIVATE visibility
@@ -254,6 +282,20 @@ target_link_options(SharedCode INTERFACE ${ZL_HWY_ARCH_FLAGS})
 
 # Link our SharedCode target
 target_link_libraries("${PROJECT_NAME}" PRIVATE SharedCode)
+
+option(ZL_EQ_BUILD_TESTS "Build the offline processor regression tests" OFF)
+if (ZL_EQ_BUILD_TESTS)
+    enable_testing()
+    add_executable(EQSatRenderTests tests/render_tests.cpp)
+    target_include_directories(EQSatRenderTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/modules"
+            $<TARGET_PROPERTY:hwy,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(EQSatRenderTests PRIVATE
+            $<TARGET_PROPERTY:${PROJECT_NAME},COMPILE_DEFINITIONS>)
+    target_compile_options(EQSatRenderTests PRIVATE ${ZL_HWY_ARCH_FLAGS})
+    target_link_libraries(EQSatRenderTests PRIVATE ${PROJECT_NAME})
+    add_test(NAME EQSatRenderTests COMMAND EQSatRenderTests)
+    add_test(NAME EQSatEditorTests COMMAND EQSatRenderTests --editor)
+endif ()
 
 # Pass some config to GA (like our PRODUCT_NAME)
 include(GitHubENV)

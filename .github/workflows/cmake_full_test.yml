@@ -58,7 +58,11 @@ jobs:
           formats: ${{ matrix.formats }}
           simd: ${{ matrix.simd }}
           vcvars-script: ${{ matrix.vcvars_script }}
-          cmake-extra-args: -DZL_EQ_BAND_NUM=8
+          cmake-extra-args: -DZL_EQ_BAND_NUM=8 -DZL_EQ_BUILD_TESTS=ON
+
+      - name: Offline audio and state regression tests
+        shell: bash
+        run: ctest --test-dir Builds --build-config Release --output-on-failure
 
       - name: Pluginval setup
         shell: bash

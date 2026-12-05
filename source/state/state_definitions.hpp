@@ -17,7 +17,7 @@ namespace zlstate {
 #ifdef ZL_EQ_BAND_NUM
     inline constexpr size_t kBandNum = ZL_EQ_BAND_NUM;
 #else
-    inline constexpr size_t kBandNum = 24;
+    inline constexpr size_t kBandNum = 6;
 #endif
 
     // float

@@ -10,6 +10,7 @@
 #include "PluginEditor.hpp"
 
 #include "BinaryData.h"
+#include "state/window_size.hpp"
 
 PluginEditor::PluginEditor(PluginProcessor& p) :
     AudioProcessorEditor(&p),
@@ -40,17 +41,22 @@ PluginEditor::PluginEditor(PluginProcessor& p) :
                     static_cast<int>(zlstate::PWindowH::kMinV - 1),
                     static_cast<int>(zlstate::PWindowW::kMaxV + 1),
                     static_cast<int>(zlstate::PWindowH::kMaxV + 1));
-    setResizable(true, p.wrapperType != PluginProcessor::wrapperType_AudioUnitv3);
-
-    this->resizableCorner = std::make_unique<zlgui::ResizeCorner>(base_.gui, this, getConstrainer(),
-                                                                  zlgui::ResizeCorner::kScaleWithFontSize, 1.25f);
-    addChildComponent(this->resizableCorner.get());
-    this->resizableCorner->setAlwaysOnTop(true);
-    this->resizableCorner->resized();
+    setResizable(true, false);
+    if (p.wrapperType != PluginProcessor::wrapperType_AudioUnitv3) {
+        resizableCorner = std::make_unique<zlgui::ResizeCorner>(base_.gui, this, getConstrainer());
+        addAndMakeVisible(resizableCorner.get());
+        resizableCorner->setAlwaysOnTop(true);
+    }
 
     last_ui_width_.referTo(state_.getParameterAsValue(zlstate::PWindowW::kID));
     last_ui_height_.referTo(state_.getParameterAsValue(zlstate::PWindowH::kID));
     setSize(last_ui_width_.getValue(), last_ui_height_.getValue());
+    main_panel_.getTopPanel().onSizeSelected = [this](const int percent) {
+        const auto size = zlstate::getWindowPresetSize(percent);
+        setSize(size.x, size.y);
+        // An explicit preset should be remembered even if drag-to-save is disabled.
+        rememberWindowSize();
+    };
 
     startTimer(kVisibilityTimer, 1000);
     updateIsShowing();
@@ -75,21 +81,19 @@ void PluginEditor::paint(juce::Graphics& g) {
 
 void PluginEditor::resized() {
     main_panel_.setBounds(getLocalBounds());
-    if (!base_.getWindowSizeFix()) {
-        const auto width = std::clamp(getWidth(),
-                                      static_cast<int>(zlstate::PWindowW::kMinV),
-                                      static_cast<int>(zlstate::PWindowW::kMaxV));
-        const auto height = std::clamp(getHeight(),
-                                       static_cast<int>(zlstate::PWindowH::kMinV),
-                                       static_cast<int>(zlstate::PWindowH::kMaxV));
-        const bool size_changed = (width != static_cast<int>(last_ui_width_.getValue())) ||
-            (height != static_cast<int>(last_ui_height_.getValue()));
+    if (!base_.getWindowSizeFix()) { rememberWindowSize(); }
+    triggerAsyncUpdate();
+}
+
+void PluginEditor::rememberWindowSize() {
+    const auto width = juce::jlimit(static_cast<int>(zlstate::PWindowW::kMinV),
+                                    static_cast<int>(zlstate::PWindowW::kMaxV), getWidth());
+    const auto height = juce::jlimit(static_cast<int>(zlstate::PWindowH::kMinV),
+                                     static_cast<int>(zlstate::PWindowH::kMaxV), getHeight());
+    if (width != static_cast<int>(last_ui_width_.getValue()) || height != static_cast<int>(last_ui_height_.getValue())) {
         last_ui_width_ = width;
         last_ui_height_ = height;
-        triggerAsyncUpdate();
-        if (size_changed) {
-            schedulePropertySave();
-        }
+        schedulePropertySave();
     }
 }
 

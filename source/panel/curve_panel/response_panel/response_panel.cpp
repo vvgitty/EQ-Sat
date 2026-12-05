@@ -174,6 +174,8 @@ namespace zlpanel {
             return;
         }
         message_not_off_indices_.clear();
+        const auto live = p_ref_.parameters_.getRawParameterValue(zlp::PEngineMode::kID)->load(
+            std::memory_order::relaxed) > .5f;
         const auto selected_band = base_.getSelectedBand();
         const auto selected_lr_mode = selected_band < zlp::kBandNum
             ? lr_modes_[selected_band].load(std::memory_order::relaxed)
@@ -182,7 +184,8 @@ namespace zlpanel {
             const auto filter_status = filter_status_[band].load(std::memory_order::relaxed);
             if (filter_status != zlp::FilterStatus::kOff) {
                 message_not_off_indices_.emplace_back(band);
-                const auto dynamic_on = dynamic_ons_[band].load(std::memory_order::relaxed);
+                const auto dynamic_on = !live && !vari_phase_[band].load(std::memory_order::relaxed)
+                    && dynamic_ons_[band].load(std::memory_order::relaxed);
                 const auto lr_mode = lr_modes_[band].load(std::memory_order::relaxed);
                 const auto is_same_stereo = selected_band < zlp::kBandNum ? lr_mode == selected_lr_mode : true;
                 single_panel_.updateDrawingParas(band, filter_status, dynamic_on, is_same_stereo);
@@ -261,11 +264,13 @@ namespace zlpanel {
                 }
             }
             auto& tri_buffers = p_ref_.getController().getDynamicResponseTriBuffers();
+            const auto live = p_ref_.parameters_.getRawParameterValue(zlp::PEngineMode::kID)->load(
+                std::memory_order::relaxed) > .5f;
 
             for (size_t lr = 0; lr < 5; ++lr) {
                 bool channel_has_dynamic = false;
                 for (const auto band : on_lr_indices_[lr]) {
-                    if (c_dynamic_ons_[band]) {
+                    if (!live && !vari_phase_[band].load(std::memory_order::relaxed) && c_dynamic_ons_[band]) {
                         channel_has_dynamic = true;
                         break;
                     }
@@ -375,6 +380,12 @@ namespace zlpanel {
                 std::clamp(value * gain_scale_.load(std::memory_order::relaxed) / 100.f, -30.f, 30.f),
                 std::memory_order::relaxed);
             to_update_target_gain_flags_[band].signal();
+        } else if (parameter_ID.startsWith(zlp::PShape::kID)) {
+            shape_[band].store(value * 0.01f, std::memory_order::relaxed);
+            to_update_empty_flags_[band].signal();
+        } else if (parameter_ID.startsWith(zlp::PVariPhase::kID)) {
+            vari_phase_[band].store(value > .5f, std::memory_order::relaxed);
+            to_update_empty_flags_[band].signal();
         } else if (parameter_ID.startsWith(zlp::PSpecResolution::kID)) {
             to_update_fft_resolution_.signal();
         }
@@ -441,6 +452,7 @@ namespace zlpanel {
             for (auto& f : ideal_) {
                 f.prepare(sample_rate);
             }
+            shape_ideal_.prepare(sample_rate);
             const auto max_log_value = std::log(fft_max_ * 0.1) / static_cast<double>(kFFTSizeOverWidth);
             const auto interval_log_value = max_log_value / static_cast<double>(kNumPoints - 1);
             const auto freq_scale = 20.0 * std::numbers::pi / sample_rate;
@@ -509,6 +521,10 @@ namespace zlpanel {
                 if (to_update_base_y_flags_[band]) {
                     auto para = empty_[band].getParas();
                     para.freq = std::min(para.freq, c_slider_max_);
+                    if (vari_phase_[band].load(std::memory_order::relaxed)) {
+                        para.filter_type = zldsp::filter::kAllPass;
+                        para.order = 2;
+                    }
                     if (pass_scale_ons_[band].load(std::memory_order::relaxed)) {
                         if (para.filter_type == zldsp::filter::kLowPass) {
                             para.filter_type = zldsp::filter::kScaledLowPass;
@@ -519,11 +535,17 @@ namespace zlpanel {
                     ideal_[band].setScale(pass_scales_[band].load(std::memory_order::relaxed));
                     ideal_[band].forceUpdate(para);
                     ideal_[band].updateMagnitudeSquare(ws_, base_mags_[band]);
+                    applyShapeToMags(band, para, base_mags_[band]);
                     zldsp::vector::sqr_mag_to_db(base_mags_[band].data(), base_mags_[band].size());
                     dynamic_mags_[band] = base_mags_[band];
                     const auto center_w = para.freq * (2.0 * std::numbers::pi / c_sample_rate_);
-                    const float center_square_magnitude = zldsp::chore::squareGainToDecibels(
-                        ideal_[band].getCenterMagnitudeSquare(static_cast<float>(center_w)));
+                    std::array center_ws{static_cast<float>(center_w)};
+                    std::array center_power{ideal_[band].getCenterMagnitudeSquare(center_ws[0])};
+                    std::array<float, 1> center_scratch{};
+                    zldsp::filter::applyShape(para, shape_[band].load(std::memory_order::relaxed), ideal_[band], shape_ideal_,
+                                             std::span<float>{center_ws}, std::span<float>{center_power},
+                                             std::span<float>{center_scratch});
+                    const float center_square_magnitude = zldsp::chore::squareGainToDecibels(center_power[0]);
                     const auto [left_x, center_x, right_x] = getLeftCenterRightX(para);
 
                     points_[band][0].store(static_cast<float>(center_x), std::memory_order::relaxed);
@@ -544,6 +566,7 @@ namespace zlpanel {
                     ideal_[band].setGain(target_gain);
                     ideal_[band].updateCoeffs();
                     ideal_[band].updateMagnitudeSquare(ws_, target_mags_[band]);
+                    applyShapeToMags(band, ideal_[band].getParas(), target_mags_[band]);
                     zldsp::vector::sqr_mag_to_db(target_mags_[band].data(), target_mags_[band].size());
                     auto para = ideal_[band].getParas();
                     para.gain = original_target_gains_[band].load(std::memory_order::relaxed);
@@ -561,6 +584,15 @@ namespace zlpanel {
             }
         }
         return true;
+    }
+
+    void ResponsePanel::applyShapeToMags(const size_t band, const zldsp::filter::FilterParameters& para,
+                                         zldsp::vector::aligned_vector<float>& mags) {
+        if (shape_mag_.size() != mags.size()) {
+            shape_mag_.resize(mags.size());
+        }
+        zldsp::filter::applyShape(para, shape_[band].load(std::memory_order::relaxed), ideal_[band], shape_ideal_,
+                                 std::span<float>{ws_}, std::span<float>{mags}, std::span<float>{shape_mag_});
     }
 
     float ResponsePanel::getButtonMag(const zldsp::filter::FilterParameters& para) {

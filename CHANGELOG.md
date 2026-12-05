@@ -4,6 +4,32 @@ LICENSE and CODE are available at [https://github.com/ZL-Audio/ZLSpectrumEqualiz
 
 # Changelog
 
+## Unreleased
+
+### New Features
+
+- add parallel per-band saturation with Drive, Mix, and a Solid-State / Tube switch
+- add EQ, Color, and Dynamics views and a six-slot quick-create strip that defaults to four tone bands plus HP/LP
+- add continuous bell/shelf Shape, cutoff resonance for HP/LP, and per-band Vari-Phase
+- add an optional zero-reported-latency Live engine for static EQ and color alongside the Spectral engine
+- add temporary A/B setting slots and input-referenced loudness matching
+- add an offline processor render and state regression suite
+- show Color power, character, amount and monitoring status together, with Color badges in the band strip
+- add window-size presets and a higher-contrast resize grip
+
+### Changes
+
+- reduce the default band count from 24 to 6 (set `ZL_EQ_BAND_NUM` to change); projects saved with more bands will drop the extra bands
+- retire the prototype Odd/Even control; its parameter slot is retained but no longer affects audio
+- start newly created bands at 30% Drive with Color off, without changing saved projects
+
+### Bug Fixes
+
+- keep HP/LP color inside the passband and honor Mid/Side routing
+- match morphed dynamic targets to the audio response and reset color and Shape when deleting a band
+- handle mono host blocks larger than the prepared size without reallocating on the audio thread
+- fill missing saved-state parameters with defaults when loading older sessions and presets
+
 ## 0.1.2
 
 ### Bug Fixes

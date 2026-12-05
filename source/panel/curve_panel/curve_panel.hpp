@@ -60,6 +60,8 @@ namespace zlpanel {
             return output_panel_;
         }
 
+        TopPanel& getTopPanel() { return top_panel_; }
+
     private:
         struct ValueNoteState {
             bool show_values{false}, piano_visible{false}, mouse_over{false}, dragging{false};

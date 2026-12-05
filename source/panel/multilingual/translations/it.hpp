@@ -88,6 +88,11 @@ namespace zlpanel::multilingual::it {
         "Seleziona il limite superiore in decibel per la visualizzazione dell'analizzatore di spettro.",
         "Seleziona il livello minimo in decibel per la visualizzazione dell'analizzatore di spettro.",
         "Mostra/nasconde il piano roll.",
+        "Attiva/disattiva la saturazione per banda.",
+        "Regola la quantità (drive) di saturazione di questa banda.",
+        "Miscela il segnale saturo con il segnale pulito dell'equalizzatore.",
+        "Seleziona il carattere di saturazione: stato solido o valvolare.",
+        "Trasforma le forme a campana e shelf o aggiunge risonanza alla frequenza di taglio.",
         " "
     };
 }
