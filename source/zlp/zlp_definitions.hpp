@@ -552,16 +552,16 @@ namespace zlp {
     public:
         static constexpr auto kID = "attack";
         static constexpr auto kName = "Attack";
-        inline static const auto kRange = getLogMidRangeShift(20.f, 4020.f, 120.f, 0.01f, -20.f);
-        static constexpr auto kDefaultV = 100.f;
+        inline static const auto kRange = getLogMidRange(0.1f, 40.f, 2.0f, 0.01f);
+        static constexpr auto kDefaultV = 16.f;
     };
 
     class PRelease : public FloatParameters<PRelease> {
     public:
         static constexpr auto kID = "release";
         static constexpr auto kName = "Release";
-        inline static const auto kRange = getLogMidRangeShift(100.f, 20100.f, 600.f, 0.01f, -100.f);
-        static constexpr auto kDefaultV = 500.f;
+        inline static const auto kRange = getLogMidRange(60.f, 800.f, 200.f, 0.01f);
+        static constexpr auto kDefaultV = 80.f;
     };
 
     // per-band saturation (frequency-domain harmonic synthesis)
@@ -610,7 +610,7 @@ namespace zlp {
     public:
         static constexpr auto kID = "sat_type";
         static constexpr auto kName = "Sat Type";
-        inline static const auto kChoices = juce::StringArray{"Solid-State", "Tube"};
+        inline static const auto kChoices = juce::StringArray{"Tape", "Tube \xE2\x86\x92 Transformer"};
         static constexpr int kDefaultI = 0;
     };
 

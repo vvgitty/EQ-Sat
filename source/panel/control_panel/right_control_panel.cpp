@@ -16,9 +16,6 @@ namespace zlpanel {
                                          const multilingual::TooltipHelper& tooltip_helper) :
         p_ref_(p), base_(base), updater_(),
         control_background_(base),
-        bypass_button_(base.gui,
-                       juce::Drawable::createFromImageData(BinaryData::bypass_svg, BinaryData::bypass_svgSize),
-                       true, tooltip_helper.getToolTipText(multilingual::kBandDynamicBypass)),
         delta_button_(base.gui,
                       juce::Drawable::createFromImageData(BinaryData::delta_svg, BinaryData::delta_svgSize),
                       true, tooltip_helper.getToolTipText(multilingual::kBandDynamicDelta)),
@@ -46,8 +43,8 @@ namespace zlpanel {
         sat_mix_slider_("Mix", base.gui, tooltip_helper.getToolTipText(multilingual::kBandSatMix)),
         dynamics_power_(base.gui, "Dynamics: Off", tooltip_helper.getToolTipText(multilingual::kBandDynamic)),
         color_power_(base.gui, "Color: Off", tooltip_helper.getToolTipText(multilingual::kBandSatOn)),
-        solid_state_button_(base.gui, "Solid-State", tooltip_helper.getToolTipText(multilingual::kBandSatType)),
-        tube_button_(base.gui, "Tube", tooltip_helper.getToolTipText(multilingual::kBandSatType)),
+        solid_state_button_(base.gui, "Tape", tooltip_helper.getToolTipText(multilingual::kBandSatType)),
+        tube_button_(base.gui, "Tube->Xfmr", tooltip_helper.getToolTipText(multilingual::kBandSatType)),
         color_label_laf_(base.gui),
         color_band_label_("", ""), color_status_("", ""),
         shape_slider_("Shape", base.gui,
@@ -59,10 +56,6 @@ namespace zlpanel {
         engine_ref_(p.parameters_.getRawParameterValue(zlp::PEngineMode::kID)) {
         control_background_.setBufferedToImage(true);
         addAndMakeVisible(control_background_);
-
-        bypass_button_.setImageAlpha(1.f, 1.f, .5f, .75f);
-        bypass_button_.setBufferedToImage(true);
-        addAndMakeVisible(bypass_button_);
 
         delta_button_.setImageAlpha(.5f, .75f, 1.f, 1.f);
         delta_button_.setBufferedToImage(true);
@@ -188,8 +181,6 @@ namespace zlpanel {
         }
         {
             auto temp_bound = bound.removeFromTop(button_height);
-            bypass_button_.setBounds(temp_bound.removeFromLeft(button_height));
-            temp_bound.removeFromLeft(padding);
             delta_button_.setBounds(temp_bound.removeFromLeft(button_height));
             temp_bound.removeFromLeft(padding);
             temp_bound.removeFromTop(padding / 2);
@@ -250,7 +241,6 @@ namespace zlpanel {
         updater_.updateComponents();
 
         bool morphable = false;
-        bool gain_applicable = false;
         if (const auto band = base_.getSelectedBand(); band < zlp::kBandNum) {
             const auto band_s = std::to_string(band);
             auto* ftype_ptr = p_ref_.parameters_.getRawParameterValue(zlp::PFilterType::kID + band_s);
@@ -258,9 +248,6 @@ namespace zlpanel {
                 const auto ft = zlp::PFilterType::convertToFilterType(
                     std::round(ftype_ptr->load(std::memory_order::relaxed)));
                 morphable = zldsp::filter::supportsShape(ft);
-                gain_applicable = ft == zldsp::filter::kPeak || ft == zldsp::filter::kLowShelf
-                    || ft == zldsp::filter::kHighShelf || ft == zldsp::filter::kTiltShelf
-                    || ft == zldsp::filter::kFlatTilt || ft == zldsp::filter::kFlatGain;
             }
         }
 
@@ -287,10 +274,9 @@ namespace zlpanel {
         if (show_sat) { updateColorControls(); }
 
         dynamics_power_.setVisible(show_dyn);
-        dynamics_power_.setEnabled(dyn_on && gain_applicable);
+        dynamics_power_.setEnabled(dyn_on);
         if (show_dyn) { updateDynamicsPower(); }
 
-        bypass_button_.setVisible(dyn_on);
         delta_button_.setVisible(dyn_on);
         mode_box_.setVisible(dyn_on);
         knee_slider_.setVisible(dyn_on);
@@ -363,8 +349,6 @@ namespace zlpanel {
                 dynamics_power_.getButton(), p_ref_.parameters_, zlp::PDynamicON::kID + band_s, updater_,
                 juce::dontSendNotification);
             dynamics_power_.getButton().setComponentID(zlp::PDynamicON::kID + band_s);
-            bypass_attachment_ = std::make_unique<zlgui::attachment::ButtonAttachment<true>>(
-                bypass_button_.getButton(), p_ref_.parameters_, zlp::PDynamicBypass::kID + band_s, updater_);
             delta_attachment_ = std::make_unique<zlgui::attachment::ButtonAttachment<true>>(
                 delta_button_.getButton(), p_ref_.parameters_, zlp::PDynamicDelta::kID + band_s, updater_);
             mode_attachment_ = std::make_unique<zlgui::attachment::ComboBoxAttachment<true>>(
@@ -411,7 +395,6 @@ namespace zlpanel {
             phase_button_.getButton().setComponentID(zlp::PVariPhase::kID + band_s);
         } else {
             dynamics_power_attachment_.reset();
-            bypass_attachment_.reset();
             delta_attachment_.reset();
             mode_attachment_.reset();
             th_attachment_abs_.reset();

@@ -42,9 +42,6 @@ namespace zlpanel {
 
         PanelBackground control_background_;
 
-        zlgui::button::ClickButton bypass_button_;
-        std::unique_ptr<zlgui::attachment::ButtonAttachment<true>> bypass_attachment_;
-
         zlgui::button::ClickButton delta_button_;
         std::unique_ptr<zlgui::attachment::ButtonAttachment<true>> delta_attachment_;
 

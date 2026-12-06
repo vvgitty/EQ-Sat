@@ -139,6 +139,10 @@ namespace zlp {
         }
         solo_filter_.prepare(sample_rate_, 2, max_analyzer_hop);
         solo_gain_dsp_.prepare(sample_rate_, max_analyzer_hop, 0.5);
+        for (auto& shaper : solo_shaper_) {
+            shaper.reset();
+            shaper.setRate(sample_rate_);
+        }
         updateSoloFilter<true>(getEffectiveFilterParameters(emptys_[c_solo_idx_], sample_rate_));
 
         loudness_matcher_.prepare(sample_rate_, 2);
@@ -178,6 +182,25 @@ namespace zlp {
         }
         if (to_update_sat_.check()) {
             updateSaturationStatus();
+        }
+        // Block-rate smoothing of the saturation Drive/Mix/Pre so dragging or automation does not zipper.
+        for (size_t band = 0; band < kBandNum; ++band) {
+            if (std::find(sat_bands_.begin(), sat_bands_.end(), band) == sat_bands_.end()) {
+                sat_smooth_init_[band] = false;
+            }
+        }
+        for (const auto band : sat_bands_) {
+            if (!sat_smooth_init_[band]) {
+                sat_drive_smooth_[band] = sat_drive_lin_[band];
+                sat_pregain_smooth_[band] = sat_pregain_lin_[band];
+                sat_mix_smooth_[band] = sat_mix_[band];
+                sat_smooth_init_[band] = true;
+            } else {
+                constexpr float kSatSmooth = 0.25f;
+                sat_drive_smooth_[band] += kSatSmooth * (sat_drive_lin_[band] - sat_drive_smooth_[band]);
+                sat_pregain_smooth_[band] += kSatSmooth * (sat_pregain_lin_[band] - sat_pregain_smooth_[band]);
+                sat_mix_smooth_[band] += kSatSmooth * (sat_mix_[band] - sat_mix_smooth_[band]);
+            }
         }
         if (to_update_spec_smooth_.check()) {
             updateSpecSmooth();
@@ -219,6 +242,9 @@ namespace zlp {
             } else {
                 c_solo_on_ = true;
                 solo_filter_.reset();
+                for (auto& shaper : solo_shaper_) {
+                    shaper.reset();
+                }
                 c_solo_idx_ = solo_whole_idx % kBandNum;
                 updateSoloFilter<true>(getEffectiveFilterParameters(emptys_[c_solo_idx_], sample_rate_));
             }
@@ -392,10 +418,10 @@ namespace zlp {
                     for (const auto band : sat_bands_) {
                         std::array color{live_color_[0].data(), live_color_[1].data()};
                         auto& filter = live_bands_[band];
-                        const auto drive = sat_drive_lin_[band];
-                        const auto mix = sat_mix_[band];
+                        const auto drive = sat_drive_smooth_[band];
+                        const auto mix = sat_mix_smooth_[band];
                         const auto type = sat_type_[band];
-                        const auto pre = sat_pregain_lin_[band];
+                        const auto pre = sat_pregain_smooth_[band];
                         // Drive/Mix (and pre-gain) alone set the amount; the band's EQ gain is not folded in.
                         switch (lrms_[band]) {
                         case FilterStereo::kStereo:
@@ -1196,16 +1222,20 @@ namespace zlp {
             // here or it would be inaudible while soloing. The band is already isolated by solo_filter_.
             const auto solo_band = c_solo_idx_;
             if (sat_on_[solo_band] && sat_mix_[solo_band] > 0.f) {
-                const auto drive = sat_drive_lin_[solo_band];
-                const auto mix = sat_mix_[solo_band];
-                const auto pre = sat_pregain_lin_[solo_band];
+                const auto drive = sat_drive_smooth_[solo_band];
+                const auto mix = sat_mix_smooth_[solo_band];
+                const auto pre = sat_pregain_smooth_[solo_band];
                 const auto type = sat_type_[solo_band];
-                // Compensate the loudness the shaper adds (pre-gain + clipping): reduce only.
+                // Compensate the loudness the shaper adds (pre-gain + clipping): reduce toward the dry
+                // level. Per-channel shaper keeps the hysteresis running; restore its state between the
+                // measure/apply passes.
+                const auto shaper_start = solo_shaper_;
                 float energy_dry = 0.f, energy_wet = 0.f;
-                for (auto* pointer : solo_pointers_) {
+                for (size_t ch = 0; ch < solo_pointers_.size(); ++ch) {
+                    auto* pointer = solo_pointers_[ch];
                     for (size_t i = 0; i < chunk; ++i) {
                         const auto x = pointer[i];
-                        const auto wet = zldsp::saturation::shapeSample(x * pre, drive, type);
+                        const auto wet = solo_shaper_[ch].process(x * pre, drive, type);
                         energy_dry += x * x;
                         energy_wet += wet * wet;
                     }
@@ -1213,10 +1243,12 @@ namespace zlp {
                 const auto comp = energy_wet > 1e-20f
                     ? std::clamp(std::sqrt(energy_dry / energy_wet), 0.05f, 1.f)
                     : 1.f;
-                for (auto* pointer : solo_pointers_) {
+                solo_shaper_ = shaper_start;
+                for (size_t ch = 0; ch < solo_pointers_.size(); ++ch) {
+                    auto* pointer = solo_pointers_[ch];
                     for (size_t i = 0; i < chunk; ++i) {
                         const auto x = pointer[i];
-                        const auto wet = zldsp::saturation::shapeSample(x * pre, drive, type) * comp;
+                        const auto wet = solo_shaper_[ch].process(x * pre, drive, type) * comp;
                         pointer[i] = x + mix * (wet - x);
                     }
                 }
@@ -1231,6 +1263,7 @@ namespace zlp {
         // The plans are recreated below; drop the raw selection first so nothing (e.g. the working-space
         // recalculation on a re-prepare) dereferences a destroyed RFFT before updateFFTResolution reselects it.
         fft_ = nullptr;
+        sat_fft2_ = nullptr;
         const auto fft_medium_order = getMediumFFTOrder(sample_rate_);
         fft_extreme_low_ = std::make_unique<zldsp::fft::RFFT<float>>(fft_medium_order - 3);
         fft_very_low_ = std::make_unique<zldsp::fft::RFFT<float>>(fft_medium_order - 2);
@@ -1303,6 +1336,26 @@ namespace zlp {
             // so one band's saturation never hears another band's boosted content.
             sat_dry_re_[chan].resize(num_bin_);
             sat_dry_im_[chan].resize(num_bin_);
+        }
+        // Spectral 2x oversampling uses the next-higher FFT plan when one exists; this naturally caps
+        // it (the top resolution has no order+1 plan and falls back to 1x).
+        sat_fft2_ = nullptr;
+        for (auto* plan : {fft_extreme_low_.get(), fft_very_low_.get(), fft_low_.get(), fft_medium_.get(),
+                           fft_high_.get(), fft_very_high_.get(), fft_extreme_high_.get()}) {
+            if (plan != nullptr && plan->get_order() == fft_order_ + 1) {
+                sat_fft2_ = plan;
+                break;
+            }
+        }
+        if (sat_fft2_ != nullptr) {
+            const size_t time2 = fft_size_ * 2;
+            const size_t bin2 = time2 / 2 + 1;
+            sat_time2_.resize(time2);
+            sat_x2_re_.resize(bin2);
+            sat_x2_im_.resize(bin2);
+            sat_wet2_re_.resize(bin2);
+            sat_wet2_im_.resize(bin2);
+            calibrateSatRoundGain2();
         }
         shape_mag_.resize(num_bin_effective_);
         calibrateSatRoundGain();
@@ -1885,35 +1938,116 @@ namespace zlp {
         sat_round_gain_ = std::abs(gain) > 1e-12f ? gain : 1.f;
     }
 
+    void Controller::calibrateSatRoundGain2() {
+        if (sat_fft2_ == nullptr || sat_time2_.size() != sat_fft2_->get_size()
+            || sat_x2_re_.size() != sat_fft2_->get_size() / 2 + 1
+            || sat_x2_im_.size() != sat_fft2_->get_size() / 2 + 1) {
+            return;
+        }
+        std::ranges::fill(sat_time2_, 0.f);
+        sat_time2_[0] = 1.f;
+        sat_fft2_->forward(sat_time2_.data(), {sat_x2_re_.data(), sat_x2_im_.data()}); // NOLINT
+        sat_fft2_->backward({sat_x2_re_.data(), sat_x2_im_.data()}, sat_time2_.data()); // NOLINT
+        const auto gain = sat_time2_[0];
+        sat_round_gain2_ = std::abs(gain) > 1e-12f ? gain : 1.f;
+    }
+
+    void Controller::renderSatDelta2x(const float* re, const float* im, const float* mask,
+                                     const float* return_mask, const float g, const float mix,
+                                     const float pre, const zldsp::saturation::SatType type) {
+        const size_t time2 = fft_size_ * 2;
+        const size_t bin2 = time2 / 2 + 1;
+        // 1) build the 2x spectrum: original (masked) spectrum in the lower bins, zeros above.
+        for (size_t i = 0; i < num_bin_; ++i) {
+            sat_x2_re_[i] = mask != nullptr ? mask[i] * re[i] : re[i];
+            sat_x2_im_[i] = mask != nullptr ? mask[i] * im[i] : im[i];
+        }
+        for (size_t i = num_bin_; i < bin2; ++i) {
+            sat_x2_re_[i] = 0.f;
+            sat_x2_im_[i] = 0.f;
+        }
+        sat_x2_im_[0] = 0.f;
+        sat_x2_im_[bin2 - 1] = 0.f;
+        // 2) reconstruct at 2x rate.
+        sat_fft2_->backward({sat_x2_re_.data(), sat_x2_im_.data()}, sat_time2_.data()); // NOLINT
+        const auto win_scale = 2.f / static_cast<float>(fft_size_);
+        const auto to_audio = 1.f / (sat_round_gain2_ * win_scale);
+        // 3) shape at 2x (stateful tape): pass 1 measures, pass 2 applies. Reset state per frame and
+        //    restore between passes so both see the same starting hysteresis.
+        sat_shaper_.setRate(sample_rate_ * 2.0);
+        sat_shaper_.reset();
+        const auto shaper_start = sat_shaper_;
+        float energy_dry = 0.f, energy_wet = 0.f;
+        for (size_t i = 0; i < time2; ++i) {
+            const auto sample = sat_time2_[i] * to_audio;
+            const auto wet = sat_shaper_.process(sample * pre, g, type);
+            energy_dry += sample * sample;
+            energy_wet += wet * wet;
+        }
+        const auto comp = energy_wet > 1e-20f ? std::clamp(std::sqrt(energy_dry / energy_wet), 0.05f, 1.f) : 1.f;
+        sat_shaper_ = shaper_start;
+        for (size_t i = 0; i < time2; ++i) {
+            const auto sample = sat_time2_[i] * to_audio;
+            sat_time2_[i] = sat_shaper_.process(sample * pre, g, type) * comp;
+        }
+        // 4) transform back to 2x spectrum and keep the lower half (brick-wall anti-alias), then compare
+        //    to the original spectrum to get the base-rate delta.
+        sat_fft2_->forward(sat_time2_.data(), {sat_wet2_re_.data(), sat_wet2_im_.data()}); // NOLINT
+        for (size_t i = 0; i < num_bin_; ++i) {
+            const auto weight = mix * (return_mask != nullptr ? return_mask[i] : 1.f);
+            const auto dry_re = mask != nullptr ? mask[i] * re[i] : re[i];
+            const auto dry_im = mask != nullptr ? mask[i] * im[i] : im[i];
+            sat_delta_re_[i] = weight * (win_scale * sat_wet2_re_[i] - dry_re);
+            sat_delta_im_[i] = weight * (win_scale * sat_wet2_im_[i] - dry_im);
+        }
+        sat_delta_re_[0] = 0.f;
+        sat_delta_im_[0] = 0.f;
+        sat_delta_im_[num_bin_ - 1] = 0.f;
+    }
+
 
     void Controller::renderSatDelta(const float* re, const float* im, const float* mask,
                                     const float* return_mask, const float g, const float mix,
                                     const float pre, const zldsp::saturation::SatType type) {
-        for (size_t i = 0; i < num_bin_; ++i) {
-            sat_re_[i] = mask[i] * re[i];
-            sat_im_[i] = mask[i] * im[i];
+        if (sat_fft2_ != nullptr) {
+            renderSatDelta2x(re, im, mask, return_mask, g, mix, pre, type);
+            return;
+        }
+        if (mask != nullptr) {
+            for (size_t i = 0; i < num_bin_; ++i) {
+                sat_re_[i] = mask[i] * re[i];
+                sat_im_[i] = mask[i] * im[i];
+            }
+        } else {
+            // HP/LP bands saturate the full (pre-filter) signal; the filter is applied to the result.
+            std::copy_n(re, num_bin_, sat_re_.data());
+            std::copy_n(im, num_bin_, sat_im_.data());
         }
         sat_im_[0] = 0.f;
         sat_im_[num_bin_ - 1] = 0.f;
         fft_->backward({sat_re_.data(), sat_im_.data()}, sat_time_.data()); // NOLINT
         const auto win_scale = 2.f / static_cast<float>(fft_size_);
         const auto to_audio = 1.f / (sat_round_gain_ * win_scale);
-        // Measure how much the shaper raised the level (pre-gain + drive clipping) and scale the wet
-        // signal back toward the dry level, so pushing in / clipping never makes the band louder. Only
-        // attenuation is applied; if the shaper is quiet the factor stays at unity.
+        // Compensate the loudness the shaper adds (pre-gain + clipping): scale the wet back toward the dry
+        // level so pushing in never makes the band louder (reduce only). Reset the stateful shaper per
+        // frame and restore it between the two passes so both see the same hysteresis.
+        sat_shaper_.setRate(sample_rate_);
+        sat_shaper_.reset();
+        const auto shaper_start = sat_shaper_;
         float energy_dry = 0.f, energy_wet = 0.f;
         for (size_t i = 0; i < fft_size_; ++i) {
             const auto sample = sat_time_[i] * to_audio;
-            const auto wet = zldsp::saturation::shapeSample(sample * pre, g, type);
+            const auto wet = sat_shaper_.process(sample * pre, g, type);
             energy_dry += sample * sample;
             energy_wet += wet * wet;
         }
         const auto comp = energy_wet > 1e-20f
             ? std::clamp(std::sqrt(energy_dry / energy_wet), 0.05f, 1.f)
             : 1.f;
+        sat_shaper_ = shaper_start;
         for (size_t i = 0; i < fft_size_; ++i) {
             const auto sample = sat_time_[i] * to_audio;
-            const auto wet = zldsp::saturation::shapeSample(sample * pre, g, type) * comp;
+            const auto wet = sat_shaper_.process(sample * pre, g, type) * comp;
             sat_time_[i] = (wet - sample) * win_scale;
         }
         fft_->forward(sat_time_.data(), {sat2_re_.data(), sat2_im_.data()}); // NOLINT
@@ -1945,14 +2079,17 @@ namespace zlp {
         // Each color branch reads the dry input (stashed in processFrame) and masks only its own
         // region; the harmonic returns still sum in parallel, but no branch hears another band.
         for (const auto band : sat_bands_) {
-            const auto* mask = sat_mask_[band].data();
-            const auto* return_mask = sat_filter_return_[band] ? mask : nullptr;
-            const auto g = sat_drive_lin_[band];
-            const auto mix = sat_mix_[band];
-            const auto pre = sat_pregain_lin_[band];
+            // HP/LP (pass) bands: saturate the full dry signal first, then filter the result with the
+            // LP/HP. Peak/shelf bands: isolate the band region first and let the harmonics spread.
+            const auto is_pass = sat_filter_return_[band];
+            const auto* input_mask = is_pass ? nullptr : sat_mask_[band].data();
+            const auto* return_mask = is_pass ? sat_mask_[band].data() : nullptr;
+            const auto g = sat_drive_smooth_[band];
+            const auto mix = sat_mix_smooth_[band];
+            const auto pre = sat_pregain_smooth_[band];
             const auto type = sat_type_[band];
             const auto render_channel = [&](size_t chan) {
-                renderSatDelta(sat_dry_re_[chan].data(), sat_dry_im_[chan].data(), mask, return_mask, g, mix, pre, type);
+                renderSatDelta(sat_dry_re_[chan].data(), sat_dry_im_[chan].data(), input_mask, return_mask, g, mix, pre, type);
                 addSatDelta(chan, 1.f);
             };
             switch (lrms_[band]) {
@@ -1978,7 +2115,7 @@ namespace zlp {
                     sat_src_re_[i] = 0.5f * (l_re[i] + r_re[i]);
                     sat_src_im_[i] = 0.5f * (l_im[i] + r_im[i]);
                 }
-                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), mask, return_mask, g, mix, pre, type);
+                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), input_mask, return_mask, g, mix, pre, type);
                 addSatDelta(0, 1.f);
                 addSatDelta(1, 1.f);
                 break;
@@ -1992,7 +2129,7 @@ namespace zlp {
                     sat_src_re_[i] = 0.5f * (l_re[i] - r_re[i]);
                     sat_src_im_[i] = 0.5f * (l_im[i] - r_im[i]);
                 }
-                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), mask, return_mask, g, mix, pre, type);
+                renderSatDelta(sat_src_re_.data(), sat_src_im_.data(), input_mask, return_mask, g, mix, pre, type);
                 addSatDelta(0, 1.f);
                 addSatDelta(1, -1.f);
                 break;

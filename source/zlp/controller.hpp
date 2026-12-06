@@ -466,6 +466,9 @@ namespace zlp {
         std::array<float, kBandNum> sat_drive_lin_{};
         std::array<float, kBandNum> sat_pregain_lin_{};
         std::array<float, kBandNum> sat_mix_{};
+        // block-rate smoothed copies (avoid zipper when Drive/Mix/Pre are automated)
+        std::array<float, kBandNum> sat_drive_smooth_{}, sat_pregain_smooth_{}, sat_mix_smooth_{};
+        std::array<bool, kBandNum> sat_smooth_init_{};
         std::array<bool, kBandNum> sat_filter_return_{};
         std::vector<size_t> sat_bands_{};
         zlchore::thread::Notifier to_update_sat_{false};
@@ -479,6 +482,14 @@ namespace zlp {
         zldsp::vector::aligned_vector<float> sat_time_;
         std::array<zldsp::vector::aligned_vector<float>, 2> sat_dry_re_, sat_dry_im_;
         float sat_round_gain_{1.0f};
+        zldsp::saturation::Shaper<float> sat_shaper_{};
+        std::array<zldsp::saturation::Shaper<float>, 2> solo_shaper_{};
+        // spectral 2x oversampling (frequency-domain reconstruction of the shaper); null when capped off
+        zldsp::fft::RFFT<float>* sat_fft2_{nullptr};
+        float sat_round_gain2_{1.0f};
+        zldsp::vector::aligned_vector<float> sat_time2_;
+        zldsp::vector::aligned_vector<float> sat_x2_re_, sat_x2_im_;
+        zldsp::vector::aligned_vector<float> sat_wet2_re_, sat_wet2_im_;
         std::array<std::atomic<zldsp::saturation::SatType>, kBandNum> a_sat_type_{};
         std::array<zldsp::saturation::SatType, kBandNum> sat_type_{};
         std::array<std::atomic<float>, kBandNum> a_shape_{};
@@ -637,10 +648,15 @@ namespace zlp {
         void buildSatMask(size_t band);
 
         void calibrateSatRoundGain();
+        void calibrateSatRoundGain2();
 
         void renderSatDelta(const float* re, const float* im, const float* mask,
                             const float* return_mask, float g, float mix, float pre,
                             zldsp::saturation::SatType type);
+
+        void renderSatDelta2x(const float* re, const float* im, const float* mask,
+                              const float* return_mask, float g, float mix, float pre,
+                              zldsp::saturation::SatType type);
 
         void addSatDelta(size_t chan, float sign);
 

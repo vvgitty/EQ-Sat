@@ -185,6 +185,42 @@ namespace {
         require(amplitude(wet[0], 6000.0) < 0.002, "low-pass saturation restored stopband content");
     }
 
+    void testHighPassSideColor(const bool live) {
+        // Band 1 (high pass): saturation is applied first, then the high-pass — so the added distortion
+        // sits in the passband and content below the cutoff must not be reintroduced.
+        const auto test_signal = [](int ch, int i) {
+            const float side = 0.35f * tone(8000.0, i) + 0.2f * tone(300.0, i);
+            return 0.1f * tone(6000.0, i) + (ch == 0 ? side : -side);
+        };
+        const auto setup = [live](auto& p, float drive) {
+            set(p, zlp::PEngineMode::kID, static_cast<float>(live));
+            band(p, 0, zldsp::filter::kHighPass, 4000.f, 0.f);
+            set(p, "order0", 2.f);
+            set(p, "lr_mode0", 4.f);
+            set(p, "sat_on0", 1.f);
+            set(p, "sat_type0", 1.f);
+            set(p, "sat_drive0", drive);
+        };
+        const auto dry = render([&](auto& p) { setup(p, 0.f); }, test_signal);
+        const auto wet = render([&](auto& p) { setup(p, 90.f); }, test_signal);
+        double side_difference = 0.0;
+        for (int i = warmup; i < length; ++i) {
+            const auto j = static_cast<size_t>(i);
+            const auto left = wet[0][j] - dry[0][j];
+            const auto right = wet[1][j] - dry[1][j];
+            require(std::abs(left + right) < 2e-5f, "Side-only saturation changed Mid");
+            side_difference += std::abs(left - right);
+        }
+        require(side_difference / (length - warmup) > 0.01, "Side saturation did not color the passband");
+        // Only the saturation's contribution (wet - dry) matters here: the Color must not ADD anything
+        // below the cutoff (the removed 300 Hz band must not reappear).
+        std::vector<float> color_delta(static_cast<size_t>(length));
+        for (int i = 0; i < length; ++i) {
+            color_delta[static_cast<size_t>(i)] = wet[0][static_cast<size_t>(i)] - dry[0][static_cast<size_t>(i)];
+        }
+        require(amplitude(color_delta, 300.0) < 0.002, "high-pass saturation restored stopband content");
+    }
+
     void testColorNoCrossBandBleed() {
         // A colored band must saturate only its own signal: an uncolored neighbour sitting on the
         // same frequency with a large boost must not feed extra drive into the colored band.
@@ -201,8 +237,8 @@ namespace {
             band(p, 1, zldsp::filter::kPeak, 1000.f, 20.f);
             set(p, "sat_on1", 0.f);
         }, source);
-        const auto h_solo = amplitude(solo[0], 3000.0);
-        const auto h_boosted = amplitude(boosted[0], 3000.0);
+        const auto h_solo = amplitude(solo[0], 2000.0);
+        const auto h_boosted = amplitude(boosted[0], 2000.0);
         require(h_solo > 0.001, "colored band produced no measurable harmonic");
         require(h_boosted < 1.5 * h_solo,
                 "an uncolored neighbour's boost bled into the colored band's saturation");
@@ -220,8 +256,8 @@ namespace {
         };
         const auto flat = render([&](auto& p) { setup(p, 0.f); }, source);
         const auto boosted = render([&](auto& p) { setup(p, 12.f); }, source);
-        const auto h_flat = amplitude(flat[0], 3000.0);
-        const auto h_boosted = amplitude(boosted[0], 3000.0);
+        const auto h_flat = amplitude(flat[0], 2000.0);
+        const auto h_boosted = amplitude(boosted[0], 2000.0);
         require(h_flat > 0.001, "flat band produced no measurable harmonic");
         require(h_boosted < 1.5 * h_flat,
                 "a +12 dB boost changed the saturation amount (should be boost-independent)");
@@ -233,16 +269,17 @@ namespace {
         const auto setup = [](auto& p, float pregain) {
             band(p, 2, zldsp::filter::kPeak, 1000.f, 0.f);
             set(p, "sat_on2", 1.f);
-            set(p, "sat_drive2", 90.f);
+            set(p, "sat_drive2", 60.f);
             set(p, "sat_type2", 0.f);
             set(p, "sat_pregain2", pregain);
         };
         const auto unity = render([&](auto& p) { setup(p, 0.f); }, source);
-        const auto pushed = render([&](auto& p) { setup(p, 18.f); }, source);
-        const auto h_unity = amplitude(unity[0], 3000.0);
-        const auto h_pushed = amplitude(pushed[0], 3000.0);
-        require(h_unity > 0.001, "pre-gain baseline produced no measurable harmonic");
-        require(h_pushed > 1.5 * h_unity, "pre-gain did not increase saturation");
+        const auto pushed = render([&](auto& p) { setup(p, 24.f); }, source);
+        // Compare distortion ratio (harmonics relative to the fundamental); the auto-gain comp keeps the
+        // level roughly constant, so the ratio — not the absolute harmonic — shows the added saturation.
+        const auto thd_unity = amplitude(unity[0], 2000.0) / std::max(amplitude(unity[0], 1000.0), 1e-6);
+        const auto thd_pushed = amplitude(pushed[0], 2000.0) / std::max(amplitude(pushed[0], 1000.0), 1e-6);
+        require(thd_pushed > 1.3 * thd_unity, "pre-gain did not increase saturation");
     }
 
     void testPreGainCompensatesLevel() {
@@ -256,13 +293,16 @@ namespace {
             set(p, "sat_type2", 0.f);
             set(p, "sat_pregain2", pregain);
         };
-        const auto unity = render([&](auto& p) { setup(p, 0.f); }, source);
-        const auto pushed = render([&](auto& p) { setup(p, 18.f); }, source);
-        const auto rms_unity = signalRms(unity[0]);
+        const auto clean = render([&](auto& p) {
+            band(p, 2, zldsp::filter::kPeak, 1000.f, 0.f); // Color off: the reference level
+        }, source);
+        const auto pushed = render([&](auto& p) { setup(p, 24.f); }, source);
+        const auto rms_clean = signalRms(clean[0]);
         const auto rms_pushed = signalRms(pushed[0]);
-        require(rms_unity > 0.001, "pre-gain baseline produced no signal");
-        // Without compensation +18 dB of pre-gain would be many times louder; it must stay close.
-        require(rms_pushed < 1.5 * rms_unity, "pre-gain made the band louder despite compensation");
+        require(rms_clean > 0.001, "pre-gain baseline produced no signal");
+        // Without compensation +24 dB of pre-gain would be many times louder; it must not exceed the
+        // clean band level.
+        require(rms_pushed < 1.5 * rms_clean, "pre-gain made the band louder despite compensation");
     }
 
     void testSoloHearsColor() {
@@ -278,8 +318,8 @@ namespace {
         };
         const auto with_color = render([&](auto& p) { setup(p, true); }, source);
         const auto without = render([&](auto& p) { setup(p, false); }, source);
-        const auto h_color = amplitude(with_color[0], 3000.0);
-        const auto h_clean = amplitude(without[0], 3000.0);
+        const auto h_color = amplitude(with_color[0], 2000.0);
+        const auto h_clean = amplitude(without[0], 2000.0);
         require(h_color > 0.001, "soloed colored band produced no harmonic");
         require(h_color > 4.f * h_clean, "solo did not apply the band's Color");
     }
@@ -304,10 +344,31 @@ namespace {
             require(p.parameters_.getRawParameterValue("shape0")->load() > 41.9f, "Shape did not round-trip");
         }, source);
         const auto clean = render([&](auto& p) { setup(p, 1.f, 0.f); }, source);
-        require(amplitude(tube[0], 2000.0) > 0.005, "Tube is missing measurable second harmonic");
-        require(amplitude(solid[0], 2000.0) < 0.0001, "Solid-State is not symmetric");
-        require(amplitude(solid[0], 3000.0) > 0.005, "Solid-State is missing measurable third harmonic");
+        require(amplitude(tube[0], 2000.0) > 0.001, "Tube->Transformer is missing measurable second harmonic");
+        require(amplitude(solid[0], 2000.0) > 0.001, "Tape is missing measurable second harmonic");
         require(std::abs(amplitude(clean[0], 1000.0) - 0.35) < 0.001, "zero Mix is not clean");
+    }
+
+    void testDynamicsCompress() {
+        // Enabling dynamics on a loud boosted band must reduce its gain (compression).
+        const auto source = [](int, int i) { return 0.5f * tone(1000.0, i); };
+        const auto setup = [](auto& p, bool dyn) {
+            band(p, 2, zldsp::filter::kPeak, 1000.f, 12.f);
+            set(p, "target_gain2", -12.f);
+            set(p, "dynamic_on2", dyn ? 1.f : 0.f);
+            set(p, "dynamic_bypass2", 0.f);
+            set(p, "dynamic_mode2", 0.f); // absolute
+            set(p, "threshold_abs2", -40.f);
+            set(p, "knee_width2", 12.f);
+            set(p, "attack2", 16.f);
+            set(p, "release2", 80.f);
+        };
+        const auto off = render([&](auto& p) { setup(p, false); }, source);
+        const auto on = render([&](auto& p) { setup(p, true); }, source);
+        const auto a_off = amplitude(off[0], 1000.0);
+        const auto a_on = amplitude(on[0], 1000.0);
+        require(a_off > 0.05, "dynamics baseline lost the band");
+        require(a_on < 0.85f * a_off, "enabling dynamics did not compress the band");
     }
 
     void testCutoffShape() {
@@ -388,12 +449,20 @@ namespace {
                 set(p, "eq_engine", static_cast<float>(live));
                 band(p, 0, zldsp::filter::kPeak, static_cast<float>(frequency), 0.f);
                 set(p, "sat_on0", 1.f);
+                set(p, "sat_type0", 1.f); // bright transformer: no tape HF roll-off in the alias probe
                 set(p, "sat_drive0", 85.f);
             }, [](int, int i) { return 0.125f * tone(frequency, i); });
             const auto fundamental = amplitude(output[0], frequency);
             // The third harmonic (51 kHz) folds to 3 kHz at 48 kHz.
             const auto alias = amplitude(output[0], 3000.0);
             require(fundamental > 0.01, "color alias probe lost the fundamental");
+            if (!live) {
+                // The spectral engine oversamples the shaper 2x, which should strongly suppress the fold.
+                require(alias / fundamental < 0.001, "spectral 2x oversampling did not suppress the alias");
+            } else {
+                // The Live engine now also oversamples 2x (FIR); this should noticeably reduce the fold.
+                require(alias / fundamental < 0.03, "live 2x oversampling did not reduce the alias");
+            }
             std::cout << (live ? "Live" : "Spectral") << " 17 kHz probe: third-harmonic alias "
                       << 20.0 * std::log10(std::max(alias / fundamental, 1e-12)) << " dBc\n";
         }
@@ -483,8 +552,8 @@ namespace {
         require(p.parameters_.getParameter("sat_drive0")->getDefaultValue() < .01f,
                 "legacy Drive parameter default changed");
         click("Color");
-        auto* character = findButton(panel, "Solid-State");
-        auto* tube = findButton(panel, "Tube");
+        auto* character = findButton(panel, "Tape");
+        auto* tube = findButton(panel, "Tube->Xfmr");
         auto* power = findButton(panel, "Color: Off");
         auto* status = dynamic_cast<juce::Label*>(findControl(panel, "color_status"));
         require(character != nullptr && tube != nullptr && visibleWithin(*character, panel), "Color controls not visible");
@@ -591,6 +660,43 @@ namespace {
         swap->onClick();
         require(p.parameters_.getRawParameterValue("gain0")->load() < -4.99f, "A/B did not restore slot B");
     }
+
+    void testDynamicsPower() {
+        PluginProcessor p;
+        zlstate::DummyProcessor ui_processor;
+        juce::AudioProcessorValueTreeState ui_parameters(ui_processor, nullptr, "UI", zlstate::getStateParameterLayout());
+        zlgui::UIState ui(ui_parameters);
+        ui.gui.setFontSize(600.f * 0.016f * 0.9f);
+        zlpanel::multilingual::TooltipHelper tooltip(zlpanel::multilingual::kLang_en);
+        zlpanel::ControlPanel panel(p, ui, tooltip);
+        panel.setVisible(true);
+        panel.setSize(panel.getIdealWidth(), panel.getIdealHeight());
+
+        // Create a normal (peak) band in a middle slot, then open the Dynamics view.
+        auto* slot = findButton(panel, "Band 3 +");
+        require(slot != nullptr && visibleWithin(*slot, panel), "middle band slot missing");
+        slot->onClick();
+        panel.updateBand();
+        auto* dyn_tab = findButton(panel, "Dynamics");
+        require(dyn_tab != nullptr, "Dynamics tab missing");
+        dyn_tab->onClick();
+        panel.repaintCallBackSlow();
+
+        auto* power = dynamic_cast<juce::Button*>(findControl(panel, "dynamic_on2"));
+        require(power != nullptr && visibleWithin(*power, panel), "dynamics power is not shown for a peak band");
+        require(power->isEnabled(), "dynamics power is disabled for a peak band");
+        // Activate it like a real click and confirm the compressor parameter flips on.
+        power->setToggleState(false, juce::dontSendNotification);
+        power->setToggleState(true, juce::sendNotificationSync);
+        if (power->onClick) {
+            power->onClick();
+        }
+        panel.repaintCallBackSlow();
+        require(p.parameters_.getRawParameterValue("dynamic_on2")->load() > 0.5f,
+                "dynamics power did not enable the compressor");
+        require(p.parameters_.getRawParameterValue("dynamic_bypass2")->load() < 0.5f,
+                "compressor still bypassed after power on");
+    }
 }
 
 int main(int argc, char** argv) {
@@ -598,6 +704,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && juce::String(argv[1]) == "--editor") {
             testEditorControls();
+            testDynamicsPower();
             std::cout << "EQ-Sat editor smoke checks passed\n";
             return 0;
         }
@@ -605,12 +712,15 @@ int main(int argc, char** argv) {
         testRepeatedPrepare();
         testLowPassSideColor(false);
         testLowPassSideColor(true);
+        testHighPassSideColor(false);
+        testHighPassSideColor(true);
         testColorNoCrossBandBleed();
         testColorBoostIndependent();
         testSatPreGain();
         testPreGainCompensatesLevel();
         testSoloHearsColor();
         testCharactersAndRecall();
+        testDynamicsCompress();
         testCutoffShape();
         testDynamicShapeTargets();
         testPhaseAndLive();
