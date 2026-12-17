@@ -10,8 +10,51 @@
 #include "interface_definitions.hpp"
 
 namespace zlgui {
+    ShadowArgs UIBase::resolveShadowArgs(ShadowArgs args, const bool preserve_main_alpha) const {
+        if (!args.change_main) {
+            args.main_colour = preserve_main_alpha
+                                   ? getBackgroundColour().withAlpha(args.main_colour.getAlpha())
+                                   : getBackgroundColour();
+        }
+        if (!args.change_dark) {
+            args.dark_shadow_color = getDarkShadowColour();
+        }
+        if (!args.change_bright) {
+            args.bright_shadow_color = getBrightShadowColour();
+        }
+        return args;
+    }
+
+    void UIBase::addRoundedRectPath(juce::Path& path, const juce::Rectangle<float> bounds, const float corner_size,
+                                    const ShadowArgs& args) {
+        path.addRoundedRectangle(bounds.getX(), bounds.getY(),
+                                 bounds.getWidth(), bounds.getHeight(),
+                                 corner_size, corner_size,
+                                 args.curve_top_left, args.curve_top_right,
+                                 args.curve_bottom_left, args.curve_bottom_right);
+    }
+
+    void UIBase::drawInnerDropShadowPair(juce::Graphics& g, const juce::Path& path, const int radius, const int offset,
+                                         const ShadowArgs& args) {
+        if (!args.flip) {
+            juce::DropShadow dark_shadow(args.dark_shadow_color.withMultipliedAlpha(0.75f), radius,
+                                         {-offset, -offset});
+            dark_shadow.drawForPath(g, path);
+            juce::DropShadow bright_shadow(args.bright_shadow_color, radius,
+                                           {offset, offset});
+            bright_shadow.drawForPath(g, path);
+        } else {
+            juce::DropShadow bright_shadow(args.dark_shadow_color, radius,
+                                           {offset, offset});
+            bright_shadow.drawForPath(g, path);
+            juce::DropShadow dark_shadow(args.bright_shadow_color.withMultipliedAlpha(0.75f), radius,
+                                         {-offset, -offset});
+            dark_shadow.drawForPath(g, path);
+        }
+    }
+
     juce::Rectangle<float> UIBase::getRoundedShadowRectangleArea(juce::Rectangle<float> box_bounds, float corner_size,
-                                                                 const FillRoundedShadowRectangleArgs& margs) {
+                                                                 const ShadowArgs& margs) {
         const auto radius = juce::jmax(juce::roundToInt(corner_size * margs.blur_radius * 1.5f), 1);
         return box_bounds.withSizeKeepingCentre(
             box_bounds.getWidth() - static_cast<float>(radius) - 1.42f * corner_size,
@@ -21,14 +64,8 @@ namespace zlgui {
     juce::Rectangle<float> UIBase::fillRoundedShadowRectangle(juce::Graphics& g,
                                                               juce::Rectangle<float> box_bounds,
                                                               float corner_size,
-                                                              const FillRoundedShadowRectangleArgs& margs) const {
-        auto args = margs;
-        if (!args.change_main)
-            args.main_colour = getBackgroundColour().withAlpha(args.main_colour.getAlpha());
-        if (!args.change_dark)
-            args.dark_shadow_color = getDarkShadowColour();
-        if (!args.change_bright)
-            args.bright_shadow_color = getBrightShadowColour();
+                                                              const ShadowArgs& margs) const {
+        const auto args = resolveShadowArgs(margs, true);
 
         juce::Path path;
         const auto radius = juce::jmax(juce::roundToInt(corner_size * args.blur_radius * 1.5f), 1);
@@ -37,11 +74,7 @@ namespace zlgui {
                 box_bounds.getWidth() - static_cast<float>(radius) - 1.42f * corner_size,
                 box_bounds.getHeight() - static_cast<float>(radius) - 1.42f * corner_size);
         }
-        path.addRoundedRectangle(box_bounds.getX(), box_bounds.getY(),
-                                 box_bounds.getWidth(), box_bounds.getHeight(),
-                                 corner_size, corner_size,
-                                 args.curve_top_left, args.curve_top_right,
-                                 args.curve_bottom_left, args.curve_bottom_right);
+        addRoundedRectPath(path, box_bounds, corner_size, args);
         auto offset = static_cast<int>(corner_size * args.blur_radius);
         juce::Path mask(path);
         mask.setUsingNonZeroWinding(false);
@@ -70,21 +103,11 @@ namespace zlgui {
     juce::Rectangle<float> UIBase::fillRoundedInnerShadowRectangle(juce::Graphics& g,
                                                                    juce::Rectangle<float> box_bounds,
                                                                    float corner_size,
-                                                                   const FillRoundedShadowRectangleArgs& margs) const {
-        auto args = margs;
-        if (!args.change_main)
-            args.main_colour = getBackgroundColour();
-        if (!args.change_dark)
-            args.dark_shadow_color = getDarkShadowColour();
-        if (!args.change_bright)
-            args.bright_shadow_color = getBrightShadowColour();
+                                                                   const ShadowArgs& margs) const {
+        const auto args = resolveShadowArgs(margs, false);
 
         juce::Path mask;
-        mask.addRoundedRectangle(box_bounds.getX(), box_bounds.getY(),
-                                 box_bounds.getWidth(), box_bounds.getHeight(),
-                                 corner_size, corner_size,
-                                 args.curve_top_left, args.curve_top_right,
-                                 args.curve_bottom_left, args.curve_bottom_right);
+        addRoundedRectPath(mask, box_bounds, corner_size, args);
         g.saveState();
         g.reduceClipRegion(mask);
         if (args.draw_main) {
@@ -92,30 +115,12 @@ namespace zlgui {
         }
         auto offset = static_cast<int>(corner_size * args.blur_radius);
         auto radius = juce::jmax(juce::roundToInt(corner_size * args.blur_radius * 1.5f), 1);
-        if (!args.flip) {
-            juce::DropShadow dark_shadow(args.dark_shadow_color.withMultipliedAlpha(0.75f), radius,
-                                         {-offset, -offset});
-            dark_shadow.drawForPath(g, mask);
-            juce::DropShadow bright_shadow(args.bright_shadow_color, radius,
-                                           {offset, offset});
-            bright_shadow.drawForPath(g, mask);
-        } else {
-            juce::DropShadow bright_shadow(args.dark_shadow_color, radius,
-                                           {offset, offset});
-            bright_shadow.drawForPath(g, mask);
-            juce::DropShadow dark_shadow(args.bright_shadow_color.withMultipliedAlpha(0.75f), radius,
-                                         {-offset, -offset});
-            dark_shadow.drawForPath(g, mask);
-        }
+        drawInnerDropShadowPair(g, mask, radius, offset, args);
         box_bounds = box_bounds.withSizeKeepingCentre(
             box_bounds.getWidth() - 0.75f * static_cast<float>(radius),
             box_bounds.getHeight() - 0.75f * static_cast<float>(radius));
         juce::Path path;
-        path.addRoundedRectangle(box_bounds.getX(), box_bounds.getY(),
-                                 box_bounds.getWidth(), box_bounds.getHeight(),
-                                 corner_size, corner_size,
-                                 args.curve_top_left, args.curve_top_right,
-                                 args.curve_bottom_left, args.curve_bottom_right);
+        addRoundedRectPath(path, box_bounds, corner_size, args);
 
         juce::DropShadow back_shadow(args.main_colour, radius,
                                      {0, 0});
@@ -125,7 +130,7 @@ namespace zlgui {
     }
 
     juce::Rectangle<float> UIBase::getShadowEllipseArea(juce::Rectangle<float> box_bounds, float corner_size,
-                                                        const FillShadowEllipseArgs& margs) {
+                                                        const ShadowArgs& margs) {
         auto radius = juce::jmax(juce::roundToInt(corner_size * 0.75f), 1);
         if (margs.fit) {
             box_bounds = box_bounds.withSizeKeepingCentre(
@@ -139,14 +144,8 @@ namespace zlgui {
     juce::Rectangle<float> UIBase::drawShadowEllipse(juce::Graphics& g,
                                                      juce::Rectangle<float> box_bounds,
                                                      float corner_size,
-                                                     const FillShadowEllipseArgs& margs) const {
-        auto args = margs;
-        if (!args.change_main)
-            args.main_colour = getBackgroundColour();
-        if (!args.change_dark)
-            args.dark_shadow_color = getDarkShadowColour();
-        if (!args.change_bright)
-            args.bright_shadow_color = getBrightShadowColour();
+                                                     const ShadowArgs& margs) const {
+        const auto args = resolveShadowArgs(margs, false);
 
         juce::Path path;
         auto radius = juce::jmax(juce::roundToInt(corner_size * 0.75f), 1);
@@ -190,7 +189,7 @@ namespace zlgui {
 
     juce::Rectangle<float> UIBase::getInnerShadowEllipseArea(juce::Rectangle<float> box_bounds,
                                                              const float corner_size,
-                                                             const FillShadowEllipseArgs& margs) {
+                                                             const ShadowArgs& margs) {
         juce::ignoreUnused(margs);
         const auto radius = juce::jmax(juce::roundToInt(corner_size * 1.5f), 1);
         box_bounds = box_bounds.reduced(0.375f * static_cast<float>(radius));
@@ -200,14 +199,8 @@ namespace zlgui {
     juce::Rectangle<float> UIBase::drawInnerShadowEllipse(juce::Graphics& g,
                                                           juce::Rectangle<float> box_bounds,
                                                           float corner_size,
-                                                          const FillShadowEllipseArgs& margs) const {
-        auto args = margs;
-        if (!args.change_main)
-            args.main_colour = getBackgroundColour();
-        if (!args.change_dark)
-            args.dark_shadow_color = getDarkShadowColour();
-        if (!args.change_bright)
-            args.bright_shadow_color = getBrightShadowColour();
+                                                          const ShadowArgs& margs) const {
+        const auto args = resolveShadowArgs(margs, false);
 
         auto radius = juce::jmax(juce::roundToInt(corner_size * 1.5f), 1);
         auto offset = static_cast<int>(corner_size * args.blur_radius) * 2;
@@ -219,21 +212,7 @@ namespace zlgui {
         g.saveState();
         g.reduceClipRegion(mask);
 
-        if (!args.flip) {
-            juce::DropShadow dark_shadow(args.dark_shadow_color.withMultipliedAlpha(0.75f), radius,
-                                         {-offset, -offset});
-            dark_shadow.drawForPath(g, mask);
-            juce::DropShadow bright_shadow(args.bright_shadow_color, radius,
-                                           {offset, offset});
-            bright_shadow.drawForPath(g, mask);
-        } else {
-            juce::DropShadow bright_shadow(args.dark_shadow_color, radius,
-                                           {offset, offset});
-            bright_shadow.drawForPath(g, mask);
-            juce::DropShadow dark_shadow(args.bright_shadow_color.withMultipliedAlpha(0.75f), radius,
-                                         {-offset, -offset});
-            dark_shadow.drawForPath(g, mask);
-        }
+        drawInnerDropShadowPair(g, mask, radius, offset, args);
         box_bounds = box_bounds.reduced(0.375f * static_cast<float>(radius));
         juce::Path path;
         path.addEllipse(box_bounds);

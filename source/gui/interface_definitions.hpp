@@ -27,21 +27,11 @@ namespace zlgui {
     static constexpr float kFontHuge2 = 3.0f;
     static constexpr float kFontHuge3 = 4.5f;
 
-    struct FillRoundedShadowRectangleArgs {
+    struct ShadowArgs {
         float blur_radius = 0.5f;
         bool curve_top_left = true, curve_top_right = true, curve_bottom_left = true, curve_bottom_right = true;
         bool fit = true, flip = false;
         bool draw_bright = true, draw_dark = true, draw_main = true;
-        juce::Colour main_colour = juce::Colours::white.withAlpha(0.f);
-        juce::Colour dark_shadow_color = juce::Colours::white.withAlpha(0.f);
-        juce::Colour bright_shadow_color = juce::Colours::white.withAlpha(0.f);
-        bool change_main = false, change_dark = false, change_bright = false;
-    };
-
-    struct FillShadowEllipseArgs {
-        float blur_radius = 0.5f;
-        bool fit = true, flip = false;
-        bool draw_bright = true, draw_dark = true;
         juce::Colour main_colour = juce::Colours::white.withAlpha(0.f);
         juce::Colour dark_shadow_color = juce::Colours::white.withAlpha(0.f);
         juce::Colour bright_shadow_color = juce::Colours::white.withAlpha(0.f);
@@ -232,37 +222,45 @@ namespace zlgui {
 
         static juce::Rectangle<float> getRoundedShadowRectangleArea(juce::Rectangle<float> box_bounds,
                                                                     float corner_size,
-                                                                    const FillRoundedShadowRectangleArgs& margs);
+                                                                    const ShadowArgs& margs);
 
         juce::Rectangle<float> fillRoundedShadowRectangle(juce::Graphics& g,
                                                           juce::Rectangle<float> box_bounds,
                                                           float corner_size,
-                                                          const FillRoundedShadowRectangleArgs& margs) const;
+                                                          const ShadowArgs& margs) const;
 
         juce::Rectangle<float> fillRoundedInnerShadowRectangle(juce::Graphics& g,
                                                                juce::Rectangle<float> box_bounds,
                                                                float corner_size,
-                                                               const FillRoundedShadowRectangleArgs& margs) const;
+                                                               const ShadowArgs& margs) const;
 
         static juce::Rectangle<float> getShadowEllipseArea(juce::Rectangle<float> box_bounds,
                                                            float corner_size,
-                                                           const FillShadowEllipseArgs& margs);
+                                                           const ShadowArgs& margs);
 
         juce::Rectangle<float> drawShadowEllipse(juce::Graphics& g,
                                                  juce::Rectangle<float> box_bounds,
                                                  float corner_size,
-                                                 const FillShadowEllipseArgs& margs) const;
+                                                 const ShadowArgs& margs) const;
 
         static juce::Rectangle<float> getInnerShadowEllipseArea(juce::Rectangle<float> box_bounds,
                                                                 float corner_size,
-                                                                const FillShadowEllipseArgs& margs);
+                                                                const ShadowArgs& margs);
 
         juce::Rectangle<float> drawInnerShadowEllipse(juce::Graphics& g,
                                                       juce::Rectangle<float> box_bounds,
                                                       float corner_size,
-                                                      const FillShadowEllipseArgs& margs) const;
+                                                      const ShadowArgs& margs) const;
 
     private:
+        ShadowArgs resolveShadowArgs(ShadowArgs args, bool preserve_main_alpha) const;
+
+        static void addRoundedRectPath(juce::Path& path, juce::Rectangle<float> bounds, float corner_size,
+                                       const ShadowArgs& args);
+
+        static void drawInnerDropShadowPair(juce::Graphics& g, const juce::Path& path, int radius, int offset,
+                                            const ShadowArgs& args);
+
         float font_size_{0.f};
         size_t font_mode_{0};
         float font_scale_{9.f};
