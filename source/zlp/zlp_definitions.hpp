@@ -11,16 +11,15 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "../state/parameter_templates.hpp"
 #include "../dsp/filter/helpers.hpp"
 
 namespace zlp {
-    inline constexpr int kVersionHint = 1;
-
-#ifdef ZL_EQ_BAND_NUM
-    inline constexpr size_t kBandNum = ZL_EQ_BAND_NUM;
-#else
-    inline constexpr size_t kBandNum = 6;
-#endif
+    using zlstate::kVersionHint;
+    inline constexpr size_t kBandNum = zlstate::kBandNum;
+    using zlstate::FloatParameters;
+    using zlstate::BoolParameters;
+    using zlstate::ChoiceParameters;
 
     enum class FilterStatus {
         kOff, kBypass, kOn
@@ -151,95 +150,6 @@ namespace zlp {
         result_range.interval = x_interval;
         return result_range;
     }
-
-    // float
-    template <class T>
-    class FloatParameters {
-    public:
-        static std::unique_ptr<juce::AudioParameterFloat> get(const bool automate = true) {
-            auto attributes = juce::AudioParameterFloatAttributes().withAutomatable(automate).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(T::kID, kVersionHint),
-                                                               T::kName, T::kRange, T::kDefaultV, attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterFloat> get(const std::string& suffix) {
-            auto attributes = juce::AudioParameterFloatAttributes().withAutomatable(true).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                               T::kName + suffix, T::kRange, T::kDefaultV, attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterFloat> get(const std::string& suffix, const bool meta,
-                                                              const bool automate) {
-            auto attributes = juce::AudioParameterFloatAttributes(
-                ).withAutomatable(automate).withLabel(T::kName).withMeta(meta);
-            return std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                               T::kName + suffix, T::kRange, T::kDefaultV, attributes);
-        }
-
-        inline static float convertTo01(const float x) {
-            return T::kRange.convertTo0to1(x);
-        }
-    };
-
-    // bool
-    template <class T>
-    class BoolParameters {
-    public:
-        static std::unique_ptr<juce::AudioParameterBool> get(const bool automate = true) {
-            auto attributes = juce::AudioParameterBoolAttributes().withAutomatable(automate).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterBool>(juce::ParameterID(T::kID, kVersionHint),
-                                                              T::kName, T::kDefaultV, attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterBool> get(const std::string& suffix) {
-            auto attributes = juce::AudioParameterBoolAttributes().withAutomatable(true).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterBool>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                              T::kName + suffix, T::kDefaultV, attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterBool> get(const std::string& suffix, const bool meta,
-                                                             const bool automate) {
-            auto attributes = juce::AudioParameterBoolAttributes(
-                ).withAutomatable(automate).withLabel(T::kName).withMeta(meta);
-            return std::make_unique<juce::AudioParameterBool>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                              T::kName + suffix, T::kDefaultV, attributes);
-        }
-
-        inline static float convertTo01(const bool x) {
-            return x ? 1.f : 0.f;
-        }
-    };
-
-    // choice
-    template <class T>
-    class ChoiceParameters {
-    public:
-        static std::unique_ptr<juce::AudioParameterChoice> get(const bool automate = true) {
-            auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(automate).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterChoice>(juce::ParameterID(T::kID, kVersionHint),
-                                                                T::kName, T::kChoices, T::kDefaultI, attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterChoice> get(const std::string& suffix) {
-            auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(true).withLabel(T::kName);
-            return std::make_unique<juce::AudioParameterChoice>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                                T::kName + suffix, T::kChoices, T::kDefaultI,
-                                                                attributes);
-        }
-
-        static std::unique_ptr<juce::AudioParameterChoice> get(const std::string& suffix, const bool meta,
-                                                               const bool automate) {
-            auto attributes = juce::AudioParameterChoiceAttributes(
-                ).withAutomatable(automate).withLabel(T::kName).withMeta(meta);
-            return std::make_unique<juce::AudioParameterChoice>(juce::ParameterID(T::kID + suffix, kVersionHint),
-                                                                T::kName + suffix, T::kChoices, T::kDefaultI,
-                                                                attributes);
-        }
-
-        inline static float convertTo01(const int x) {
-            return static_cast<float>(x) / static_cast<float>(T::kChoices.size() - 1);
-        }
-    };
 
     class PSpecResolution : public ChoiceParameters<PSpecResolution> {
     public:
